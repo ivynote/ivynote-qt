@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <QAbstractItemView>
 #include <QAbstractTextDocumentLayout>
@@ -75,6 +76,30 @@ bool inInlineCode(const QString &lineBeforeCursor) {
         if (lineBeforeCursor[i] == u'`' && (i == 0 || lineBeforeCursor[i - 1] != u'\\')) ++ticks;
     }
     return (ticks % 2) == 1;
+}
+
+bool spanContainsPoint(const QTextBlock &b, int start, int end, const QPoint &pos, const QPointF &off, qreal xPad) {
+    if (end <= start) return false;
+    const QTextLayout *layout = b.layout();
+    const QTextDocument *doc = b.document();
+    if (!layout || !doc || !doc->documentLayout()) return false;
+    const QRectF br = doc->documentLayout()->blockBoundingRect(b);
+    for (int i = 0; i < layout->lineCount(); ++i) {
+        const QTextLine line = layout->lineAt(i);
+        const int lineStart = line.textStart();
+        const int lineEnd = lineStart + line.textLength();
+        if (end <= lineStart || start >= lineEnd) continue;
+        const qreal top = br.top() + line.y() + off.y();
+        const qreal bottom = top + line.height();
+        if (pos.y() < top || pos.y() > bottom) continue;
+        const int segStart = std::max(start, lineStart);
+        const int segEnd = std::min(end, lineEnd);
+        if (segEnd <= segStart) continue;
+        const qreal x1 = br.left() + line.cursorToX(segStart) + off.x();
+        const qreal x2 = br.left() + line.cursorToX(segEnd) + off.x();
+        if (pos.x() >= std::min(x1, x2) - xPad && pos.x() <= std::max(x1, x2) + xPad) return true;
+    }
+    return false;
 }
 
 class InlinePopupDelegate : public QStyledItemDelegate {
@@ -247,6 +272,7 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
 
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
         updateActive();
+        if (m_completer->popup()->isVisible()) updateCompletion();
         if (m_popup->isVisible()) updateInlinePopup();
         const int line = textCursor().blockNumber();
         if (line != m_lastLine) {
@@ -276,8 +302,9 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
         // The highlighter has run; lay out the lines whose kind changed.
         if (!m_undoing && document()->isUndoRedoEnabled()) {
             QList<int> blocks = m_hl->takeChanged();
-            const int a = document()->findBlock(pos).blockNumber();
-            const int b = document()->findBlock(pos + added).blockNumber();
+            const int maxPos = std::max(0, document()->characterCount() - 1);
+            const int a = document()->findBlock(std::clamp(pos, 0, maxPos)).blockNumber();
+            const int b = document()->findBlock(std::clamp(pos + added, 0, maxPos)).blockNumber();
             for (int i = std::max(0, a); i <= b; ++i) blocks << i;
             relayout(blocks, true);
         } else if (!document()->isUndoRedoEnabled()) {
@@ -312,6 +339,7 @@ MarkdownEditor::~MarkdownEditor() {
 
 void MarkdownEditor::setMarkdown(const QString &text) {
     hideInlinePopup(false);
+    m_completer->popup()->hide();
     closeTableCell(false);
     m_refreshTimer.stop();
     m_pendingAttachments.clear();
@@ -381,6 +409,8 @@ void MarkdownEditor::relayout(const QList<int> &blocks, bool afterEdit) {
 
 void MarkdownEditor::undo() {
     closeTableCell(true);
+    hideInlinePopup(false);
+    m_completer->popup()->hide();
     // Mode/font/layout commands share Qt's stack; one user undo must
     // reach a text change even after any number of presentation changes.
     QTextDocument *d = document();
@@ -398,6 +428,8 @@ void MarkdownEditor::undo() {
 
 void MarkdownEditor::redo() {
     closeTableCell(true);
+    hideInlinePopup(false);
+    m_completer->popup()->hide();
     QTextDocument *d = document();
     m_undoing = true;
     m_loading = true;
@@ -770,6 +802,8 @@ void MarkdownEditor::paintEvent(QPaintEvent *e) {
                 const qreal bottom = b.next().isValid() ? layout->blockBoundingRect(b.next()).top() : r.bottom();
                 const QRectF rr(colLeft + 4, r.top() + off.y(), colRight - colLeft - 8, bottom - r.top());
                 run = run.isNull() ? rr : run.united(rr);
+                // Separate adjacent fenced code blocks cleanly at each closing fence.
+                if (info->kind == BlockInfo::Fence && b.userState() == 0) flush();
             } else {
                 flush();
             }
@@ -1116,13 +1150,10 @@ const LinkSpan *MarkdownEditor::linkAt(const QPoint &pos, QTextBlock *blockOut) 
     const QTextCursor c = cursorForPosition(pos);
     const QTextBlock b = c.block();
     const auto *info = static_cast<BlockInfo *>(b.userData());
-    if (!info) return nullptr;
-    const int p = c.positionInBlock();
+    if (!info || info->links.isEmpty()) return nullptr;
+    const QPointF off(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
     for (const LinkSpan &l : info->links) {
-        if (p > l.start && p < l.end) {
-            // Only when the pointer is really over the text, not past the line end.
-            const QRectF cr = charRect(b, std::max(l.start, p - 1));
-            if (std::abs(cr.center().y() - pos.y()) > cr.height()) return nullptr;
+        if (spanContainsPoint(b, l.start, l.end, pos, off, 0.0)) {
             *blockOut = b;
             return &l;
         }
@@ -1135,12 +1166,10 @@ const TaskMarkerSpan *MarkdownEditor::taskMarkerAt(const QPoint &pos, QTextBlock
     const QTextBlock b = c.block();
     const auto *info = static_cast<BlockInfo *>(b.userData());
     if (!info || info->taskMarkers.isEmpty()) return nullptr;
-    const int p = c.positionInBlock();
+    const QPointF off(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
     for (const TaskMarkerSpan &m : info->taskMarkers) {
         if (m.kind == TaskMarkerSpan::Done) continue;
-        if (p >= m.start && p <= m.end) {
-            const QRectF cr = charRect(b, std::clamp(p > m.start ? p - 1 : m.start, m.start, std::max(m.start, m.end - 1)));
-            if (std::abs(cr.center().y() - pos.y()) > cr.height()) return nullptr;
+        if (spanContainsPoint(b, m.start, m.end, pos, off, 2.0)) {
             *blockOut = b;
             return &m;
         }
@@ -1221,6 +1250,7 @@ void MarkdownEditor::openDuePickerForBlock(const QTextBlock &block) {
 void MarkdownEditor::mousePressEvent(QMouseEvent *e) {
     m_userPlacedCursor = true;
     if (m_popup->isVisible()) hideInlinePopup(false);
+    if (m_completer->popup()->isVisible()) m_completer->popup()->hide();
     if (e->button() == Qt::LeftButton && !isReadOnly() && mode() == MarkdownHighlighter::Live) {
         int row, column;
         QTextBlock header;
@@ -1302,6 +1332,15 @@ void MarkdownEditor::mouseMoveEvent(QMouseEvent *e) {
     if (!hand && !isReadOnly() && taskMarkerAt(e->pos(), &b)) {
         const auto *info = static_cast<BlockInfo *>(b.userData());
         hand = (m_hl->mode() == MarkdownHighlighter::Live && info && !info->active) || (e->modifiers() & Qt::ControlModifier);
+    }
+    if (!hand) {
+        const QTextBlock block = cursorForPosition(e->pos()).block();
+        const auto *rendered = static_cast<BlockInfo *>(block.userData());
+        if (rendered && !rendered->active && rendered->imageDocument) {
+            const QRectF rect = document()->documentLayout()->blockBoundingRect(block);
+            const QPointF point = QPointF(e->pos()) + QPointF(horizontalScrollBar()->value(), verticalScrollBar()->value()) - rect.topLeft() - QPointF(0, 6);
+            hand = !rendered->imageDocument->documentLayout()->anchorAt(point).isEmpty();
+        }
     }
     if (!hand) {
         if (linkAt(e->pos(), &b)) {
@@ -1568,7 +1607,7 @@ bool MarkdownEditor::continueList() {
     QTextCursor c = textCursor();
     if (c.hasSelection()) return false;
     const auto *info = static_cast<BlockInfo *>(c.block().userData());
-    if (info && (info->kind == BlockInfo::Code || info->kind == BlockInfo::Fence)) return false;
+    if (info && (info->kind == BlockInfo::Code || info->kind == BlockInfo::Fence || info->kind == BlockInfo::Rule)) return false;
     const QString line = c.block().text();
     const auto m = list.match(line);
     if (!m.hasMatch() || c.positionInBlock() < m.capturedEnd()) return false;
@@ -1579,13 +1618,22 @@ bool MarkdownEditor::continueList() {
         c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
         c.removeSelectedText();
         c.endEditBlock();
+        setTextCursor(c);
+        ensureCursorVisible();
         return true;
     }
     QString next = m.captured(1);
     const QString mark = m.captured(2);
-    if (!m.captured(3).isEmpty()) next += QString::number(m.captured(3).toInt() + 1) + m.captured(4) + u' ';
-    else if (mark.contains(u'[')) next += mark.left(mark.indexOf(u'[')) + QStringLiteral("[ ] ");
-    else next += mark;
+    if (!m.captured(3).isEmpty()) {
+        bool ok = false;
+        const qint64 num = m.captured(3).toLongLong(&ok);
+        if (!ok || num >= std::numeric_limits<qint64>::max()) return false;
+        next += QString::number(num + 1) + m.captured(4) + u' ';
+    } else if (mark.contains(u'[')) {
+        next += mark.left(mark.indexOf(u'[')) + QStringLiteral("[ ] ");
+    } else {
+        next += mark;
+    }
     c.beginEditBlock();
     c.insertBlock();
     c.insertText(next);
@@ -1674,32 +1722,59 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *e) {
             if (e->key() == Qt::Key_0) return setHeading(0);
         }
     }
-    if (!isReadOnly() && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && !mods) {
-        if (continueList()) return;
+    if (!isReadOnly() && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter)) {
+        if (!mods && continueList()) {
+            updateCompletion();
+            updateInlinePopup();
+            return;
+        }
+        if (!mods || mods == Qt::ShiftModifier) {
+            // Insert a real block break directly instead of delegating to
+            // QTextEdit: Qt's rich-text Enter clears non-empty block formats
+            // (such as our line height) on empty lines instead of inserting a
+            // newline, which relayout() would immediately reapply, locking
+            // Enter on blank lines. Shift+Return also inserts a real newline
+            // rather than a U+2028 line separator that breaks per-line Markdown.
+            QTextCursor c = textCursor();
+            c.beginEditBlock();
+            c.insertBlock(c.blockFormat(), QTextCharFormat());
+            c.endEditBlock();
+            setTextCursor(c);
+            ensureCursorVisible();
+            updateCompletion();
+            updateInlinePopup();
+            return;
+        }
     }
     if (!isReadOnly() && (e->key() == Qt::Key_Tab || e->key() == Qt::Key_Backtab)) {
         // Indent or outdent list items; plain Tab inserts spaces.
         QTextCursor c = textCursor();
         const bool out = e->key() == Qt::Key_Backtab || (mods & Qt::ShiftModifier);
+        const auto *info = static_cast<BlockInfo *>(c.block().userData());
+        const bool inCode = info && (info->kind == BlockInfo::Code || info->kind == BlockInfo::Fence);
         static const QRegularExpression item(QStringLiteral(R"(^\s*([-*+]|\d+[.)])\s)"));
-        if (item.match(c.block().text()).hasMatch() || c.hasSelection() || out) {
-            c.beginEditBlock();
+        if ((!inCode && item.match(c.block().text()).hasMatch()) || c.hasSelection() || out) {
             const int a = document()->findBlock(c.selectionStart()).blockNumber();
             const int end = c.hasSelection() ? c.selectionEnd() - 1 : c.selectionEnd();
             const int b = document()->findBlock(end).blockNumber();
+            bool started = false;
             for (int i = a; i <= b; ++i) {
                 QTextBlock blk = document()->findBlockByNumber(i);
                 QTextCursor x(blk);
                 if (out) {
                     int n = 0;
-                    while (n < 2 && n < blk.text().size() && blk.text()[n] == u' ') n++;
+                    if (!blk.text().isEmpty() && blk.text()[0] == u'\t') n = 1;
+                    else while (n < 2 && n < blk.text().size() && blk.text()[n] == u' ') n++;
+                    if (n == 0) continue;
+                    if (!started) { c.beginEditBlock(); started = true; }
                     x.setPosition(blk.position() + n, QTextCursor::KeepAnchor);
                     x.removeSelectedText();
                 } else {
+                    if (!started) { c.beginEditBlock(); started = true; }
                     x.insertText(QStringLiteral("  "));
                 }
             }
-            c.endEditBlock();
+            if (started) c.endEditBlock();
             return;
         }
         insertPlainText(QStringLiteral("    "));
@@ -1721,11 +1796,26 @@ void MarkdownEditor::inputMethodEvent(QInputMethodEvent *e) {
 }
 
 void MarkdownEditor::updateCompletion() {
-    static const QRegularExpression open(QStringLiteral(R"(\[\[([^\[\]|#\n]*)$)"));
+    if (isReadOnly() || m_loading || m_titles->rowCount() == 0) {
+        m_completer->popup()->hide();
+        return;
+    }
     const QTextCursor c = textCursor();
-    const QString before = c.block().text().left(c.positionInBlock());
+    if (c.hasSelection()) {
+        m_completer->popup()->hide();
+        return;
+    }
+    const QTextBlock block = c.block();
+    const QString before = block.text().left(c.positionInBlock());
+    const auto *info = static_cast<BlockInfo *>(block.userData());
+    if ((info && (info->kind == BlockInfo::Code || info->kind == BlockInfo::Fence)) ||
+        inInlineCode(before) || inFrontmatter(block)) {
+        m_completer->popup()->hide();
+        return;
+    }
+    static const QRegularExpression open(QStringLiteral(R"(\[\[([^\[\]|#\n]*)$)"));
     const auto m = open.match(before);
-    if (!m.hasMatch() || m_titles->rowCount() == 0) {
+    if (!m.hasMatch()) {
         m_completer->popup()->hide();
         return;
     }

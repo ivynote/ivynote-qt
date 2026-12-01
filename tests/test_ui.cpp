@@ -213,6 +213,148 @@ private slots:
         QCOMPARE(e.markdown(), QStringLiteral("9. nine\n10. "));
     }
 
+    void enterWorksOnEmptyLinesAndShiftReturn() {
+        MarkdownEditor e;
+        e.resize(800, 600);
+        e.show();
+        e.activateWindow();
+        e.setFocus();
+
+        // 1. Blank line between a heading and a fenced code block in Live mode.
+        e.setMarkdown(QStringLiteral("## TL;DR\n\n```\n# cmd\n$ last\n```\n"));
+        e.setTextCursor(QTextCursor(e.document()->findBlockByNumber(1)));
+        QTest::keyClick(&e, Qt::Key_Return);
+        QCOMPARE(e.markdown(), QStringLiteral("## TL;DR\n\n\n```\n# cmd\n$ last\n```\n"));
+        QCOMPARE(e.textCursor().blockNumber(), 2);
+        e.undo();
+        QCOMPARE(e.markdown(), QStringLiteral("## TL;DR\n\n```\n# cmd\n$ last\n```\n"));
+        e.redo();
+        QCOMPARE(e.markdown(), QStringLiteral("## TL;DR\n\n\n```\n# cmd\n$ last\n```\n"));
+
+        // 2. Empty line inside a fenced code block and keypad Enter.
+        e.setMarkdown(QStringLiteral("```\nline1\n\nline2\n```"));
+        e.setTextCursor(QTextCursor(e.document()->findBlockByNumber(2)));
+        QTest::keyClick(&e, Qt::Key_Enter, Qt::KeypadModifier);
+        QCOMPARE(e.markdown(), QStringLiteral("```\nline1\n\n\nline2\n```"));
+        QCOMPARE(e.textCursor().blockNumber(), 3);
+
+        // 3. Brand new empty document & double Return at end of paragraph.
+        e.setMarkdown(QString());
+        QTest::keyClick(&e, Qt::Key_Return);
+        QTest::keyClick(&e, Qt::Key_Return);
+        QCOMPARE(e.markdown(), QStringLiteral("\n\n"));
+        QCOMPARE(e.document()->blockCount(), 3);
+
+        e.setMarkdown(QStringLiteral("hello"));
+        e.moveCursor(QTextCursor::End);
+        QTest::keyClick(&e, Qt::Key_Return);
+        QTest::keyClick(&e, Qt::Key_Return);
+        QCOMPARE(e.markdown(), QStringLiteral("hello\n\n"));
+
+        // 4. Exiting a list item then pressing Return again inserts a blank line.
+        e.setMarkdown(QStringLiteral("- item"));
+        e.moveCursor(QTextCursor::End);
+        QTest::keyClick(&e, Qt::Key_Return);
+        QTest::keyClick(&e, Qt::Key_Return);
+        QTest::keyClick(&e, Qt::Key_Return);
+        QCOMPARE(e.markdown(), QStringLiteral("- item\n\n"));
+
+        // 5. Thematic break "- - -" must not trigger list continuation.
+        e.setMarkdown(QStringLiteral("- - -"));
+        e.moveCursor(QTextCursor::End);
+        QTest::keyClick(&e, Qt::Key_Return);
+        QCOMPARE(e.markdown(), QStringLiteral("- - -\n"));
+
+        // 6. Shift+Return inserts a real block break (never U+2028) without list continuation.
+        e.setMarkdown(QStringLiteral("- item"));
+        e.moveCursor(QTextCursor::End);
+        QTest::keyClick(&e, Qt::Key_Return, Qt::ShiftModifier);
+        QCOMPARE(e.markdown(), QStringLiteral("- item\n"));
+        QCOMPARE(e.document()->blockCount(), 2);
+        QVERIFY(!e.document()->firstBlock().text().contains(QChar(0x2028)));
+
+        // 7. Source mode blank line Return also works.
+        e.setMode(MarkdownHighlighter::Source);
+        e.setMarkdown(QStringLiteral("a\n\nb"));
+        e.setTextCursor(QTextCursor(e.document()->findBlockByNumber(1)));
+        QTest::keyClick(&e, Qt::Key_Return);
+        QCOMPARE(e.markdown(), QStringLiteral("a\n\n\nb"));
+    }
+
+    void editorHitTestingAndCompleterEdgeCases() {
+        MarkdownEditor e;
+        e.resize(800, 600);
+        e.show();
+        e.activateWindow();
+        e.setFocus();
+
+        // Hovering in empty space to the right of a due-date task or link keeps IBeamCursor,
+        // while hovering directly over the due badge or link shows PointingHandCursor.
+        e.setMarkdown(QStringLiteral("- [ ] task 📅 2026-12-01\n- [site](https://example.com)\nbottom"));
+        e.moveCursor(QTextCursor::End);
+        QCoreApplication::processEvents();
+        for (int row : {0, 1}) {
+            const QRect r = e.cursorRect(QTextCursor(e.document()->findBlockByNumber(row)));
+            QTest::mouseMove(e.viewport(), QPoint(e.viewport()->width() - 20, r.center().y()));
+            QCoreApplication::processEvents();
+            QCOMPARE(e.viewport()->cursor().shape(), Qt::IBeamCursor);
+        }
+        {
+            const QTextBlock b0 = e.document()->findBlockByNumber(0);
+            QTextCursor cDue(b0);
+            cDue.setPosition(b0.position() + int(b0.text().indexOf(QStringLiteral("2026"))) + 2);
+            QTest::mouseMove(e.viewport(), e.cursorRect(cDue).center());
+            QCoreApplication::processEvents();
+            QCOMPARE(e.viewport()->cursor().shape(), Qt::PointingHandCursor);
+
+            const QTextBlock b1 = e.document()->findBlockByNumber(1);
+            QTextCursor cLink(b1);
+            cLink.setPosition(b1.position() + int(b1.text().indexOf(QStringLiteral("site"))) + 1);
+            QTest::mouseMove(e.viewport(), e.cursorRect(cLink).center());
+            QCoreApplication::processEvents();
+            QCOMPARE(e.viewport()->cursor().shape(), Qt::PointingHandCursor);
+        }
+
+        // Wiki completer is suppressed inside fenced code blocks (e.g. bash [[ ... ]])
+        // and does not hijack Return.
+        e.setWikiTitles({QStringLiteral("TargetNote")});
+        e.setMarkdown(QStringLiteral("```bash\nif \n```"));
+        {
+            QTextCursor c(e.document()->findBlockByNumber(1));
+            c.movePosition(QTextCursor::EndOfBlock);
+            e.setTextCursor(c);
+        }
+        QTest::keyClicks(&e, QStringLiteral("[["));
+        QCoreApplication::processEvents();
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->isVisible() && w != &e && w->inherits("QAbstractItemView"))
+                QFAIL("Wiki completer should not open inside a fenced code block");
+        }
+        QTest::keyClick(&e, Qt::Key_Return);
+        QCOMPARE(e.markdown(), QStringLiteral("```bash\nif [[\n\n```"));
+
+        // Tab inside a code block on a '- flag' line inserts spaces at cursor instead of list-indenting;
+        // Shift+Tab outdents leading tabs too.
+        e.setMarkdown(QStringLiteral("```yaml\n- key:\n```"));
+        {
+            QTextCursor c(e.document()->findBlockByNumber(1));
+            c.movePosition(QTextCursor::EndOfBlock);
+            e.setTextCursor(c);
+        }
+        QTest::keyClick(&e, Qt::Key_Tab);
+        QCOMPARE(e.markdown(), QStringLiteral("```yaml\n- key:    \n```"));
+
+        e.setMarkdown(QStringLiteral("\tindented"));
+        e.setTextCursor(QTextCursor(e.document()->firstBlock()));
+        QTest::keyClick(&e, Qt::Key_Backtab);
+        QCOMPARE(e.markdown(), QStringLiteral("indented"));
+        // Shift+Tab on an unindented line is a no-op (does not push an undo step).
+        e.setMarkdown(QStringLiteral("plain"));
+        QTest::keyClick(&e, Qt::Key_Backtab);
+        QCOMPARE(e.markdown(), QStringLiteral("plain"));
+        QVERIFY(!e.document()->isUndoAvailable());
+    }
+
     void formattingShortcuts() {
         MarkdownEditor e;
         e.show();
