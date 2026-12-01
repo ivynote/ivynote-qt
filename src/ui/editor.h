@@ -40,7 +40,12 @@ public:
     void setMode(MarkdownHighlighter::Mode m);
     MarkdownHighlighter::Mode mode() const { return m_hl->mode(); }
     void setFontSize(int px);
+    void setTypography(int px, qreal lineHeight, qreal letterSpacing);
+    int fontSize() const { return m_px; }
+    qreal lineHeight() const { return m_lineHeight; }
+    qreal letterSpacing() const { return m_letterSpacing; }
     void setColumnWidth(int maxWidth);
+    int columnWidth() const { return m_maxColumn; }
     // The text column inside the editor, in its own coordinates.
     QRect textColumn() const;
     void setWikiTitles(const QStringList &titles);
@@ -119,6 +124,7 @@ private:
     void preloadNearbyImages(const QTextBlock &firstVisible, const QRectF &visible) const;
     void flushPendingAttachments();
     void updateActive();
+    void updateLineHeightCache();
     void applyLineHeight();
     void updateMargins();
     void updateCompletion();
@@ -157,8 +163,14 @@ private:
     int m_seenRevision = -1;
     QVariantAnimation m_reveal;
     QPixmap m_revealShot;
-    int m_maxColumn = 680;
-    int m_px = 16;
+    int m_maxColumn = 720;
+    int m_px = 15;
+    qreal m_lineHeight = 1.65;
+    qreal m_letterSpacing = 0.0;
+    bool m_typographyReady = false;
+    int m_bodyLhPct = 125;
+    int m_codeLhPct = 115;
+    int m_headingLhPct[6] = {100, 100, 105, 110, 110, 110};
     int m_lastLine = -1;
     bool m_userPlacedCursor = false;
     mutable QCache<QString, QPixmap> m_pixmapCache;

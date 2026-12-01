@@ -658,6 +658,16 @@ inline constexpr Pair kEnglish[] = {
     {"匿名使用统计", "Anonymous usage statistics"},
     {"检查更新时附带一个随机的安装编号（与账号无关），帮助我们了解有多少设备在使用常青笔记。不包含笔记内容或个人信息。",
      "Update checks include a random install ID, not linked to your account, so we can tell how many devices use Ivynote. No notes or personal data."},
+    // Local typography settings
+    {"阅读与排版", "Reading & typography"},
+    {"行间距", "Line spacing"},
+    {"字间距", "Letter spacing"},
+    {"正文宽度", "Content width"},
+    {"恢复默认排版", "Reset typography"},
+    {"仅保存在本机，不会同步到云端，调整后实时生效。",
+     "Stored locally on this device only (not synced to the cloud); updates immediately."},
+    {"编辑模式与新建笔记模板会同步到这个账户的其他设备；排版设置仅保存在本机。",
+     "Editor mode and new note templates sync to this account's other devices; typography settings stay on this device."},
 };
 
 } // namespace i18n

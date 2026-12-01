@@ -4,6 +4,7 @@
 // images); the cursor's line shows its source.
 #pragma once
 
+#include <QFont>
 #include <QHash>
 #include <QImage>
 #include <QSharedPointer>
@@ -57,7 +58,9 @@ public:
     void setMode(Mode m);
     Mode mode() const { return m_mode; }
     void setFontSize(int px);
+    void setTypography(int px, qreal letterSpacing, qreal bodyLineFactor, qreal codeLineFactor);
     int fontSize() const { return m_px; }
+    qreal letterSpacing() const { return m_letterSpacing; }
     // Which blocks show their source (the cursor's lines).
     void setActive(int first, int last);
     int activeFirst() const { return m_first; }
@@ -88,9 +91,11 @@ protected:
     void highlightBlock(const QString &text) override;
 
 private:
+    void rebuildFonts();
+    QFont withSpacing(QFont f) const;
     void hide(int start, int len);
     qreal advance(const QTextCharFormat &f, const QString &text) const;
-    QTextCharFormat tallChar(qreal height, qreal lineFactor = 1.75) const;
+    QTextCharFormat tallChar(qreal height, qreal lineFactor = -1.0) const;
     bool tableBlock(const QString &text, BlockInfo *info, bool live, bool active, const QFont &mono);
     void inlineSpans(const QString &text, int from, BlockInfo *info, bool live, const QTextCharFormat &base);
     const QString &referenceDefinitions() const;
@@ -101,11 +106,20 @@ private:
     QString m_lastRefDefinitions;
     mutable qreal m_tallRatio = 0;
     Mode m_mode = Live;
-    int m_px = 16;
+    int m_px = 15;
+    qreal m_letterSpacing = 0.0;
+    qreal m_bodyLineFactor = 1.25;
+    qreal m_codeLineFactor = 1.15;
+    QFont m_monoLiveFont;
+    QFont m_monoSourceFont;
+    QFont m_inlineCodeFont;
+    QFont m_quoteFont;
+    QFont m_headingFonts[6];
     int m_first = -1, m_last = -1;
-    int m_columnWidth = 680;
+    int m_columnWidth = 720;
     int m_viewportHeight = 800;
     mutable QHash<int, TableGeometry> m_tables;
     QSet<int> m_changed;
     mutable int m_tableRevision = -1, m_tablePx = 0, m_tableWidth = 0;
+    mutable qreal m_tableLetterSpacing = 0.0;
 };

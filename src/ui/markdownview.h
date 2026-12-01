@@ -21,6 +21,7 @@ class MarkdownView : public QTextBrowser {
 public:
     explicit MarkdownView(QWidget *parent = nullptr);
     void setBaseSize(int px);
+    void setTypography(int px, qreal lineHeight, qreal letterSpacing);
     void setColumnWidth(int maxWidth); // 0 = fill viewport (split/history); >0 = centered column (read mode)
     QRect textColumn() const;
     // Renders and shows the Markdown; keeps the scroll position.
@@ -48,7 +49,9 @@ private:
     QImage scaledImageFor(const QString &id, int maxWidth) const;
     void loadVisibleImages();
     void flushPendingAttachments();
-    int m_px = 16;
+    int m_px = 15;
+    qreal m_lineHeight = 1.65;
+    qreal m_letterSpacing = 0.0;
     int m_maxColumn = 0;
     bool m_hasMarkdown = false;
     QString m_markdown, m_title;

@@ -49,6 +49,7 @@ public:
     bool isReading() const { return m_reading; }
     void prepareOpenMode(EditorMode mode, bool reading);
     void setFontSize(int px);
+    void setTypography(int px, qreal lineHeight, qreal letterSpacing, int editorWidth);
     void toggleOutline();
     void insertFiles(const QStringList &paths);
     void pickFiles();
@@ -115,6 +116,10 @@ private:
     EditorMode m_mode = EditorMode::Live;
     bool m_reading = false;
     bool m_outlineOpen = false;
+    int m_fontSize = 15;
+    qreal m_lineHeight = 1.65;
+    qreal m_letterSpacing = 0.0;
+    int m_editorWidth = 720;
     bool m_bodyDirty = false;
     bool m_titleDirty = false;
     QHash<QString, QString> m_titleIndex; // normalized title -> newest live note id
