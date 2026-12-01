@@ -21,6 +21,7 @@
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -34,12 +35,14 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 // --- prefs ---
 
@@ -50,7 +53,10 @@ Prefs *Prefs::instance() {
 
 int Prefs::theme() const { return QSettings().value(QStringLiteral("ui/theme"), 0).toInt(); }
 int Prefs::lang() const { return QSettings().value(QStringLiteral("ui/lang"), int(i18n::systemLang())).toInt(); }
-int Prefs::fontSize() const { return std::clamp(QSettings().value(QStringLiteral("ui/fontSize"), 16).toInt(), 13, 22); }
+int Prefs::fontSize() const { return std::clamp(QSettings().value(QStringLiteral("ui/fontSize"), kDefaultFontSize).toInt(), 12, 24); }
+double Prefs::lineHeight() const { return std::clamp(QSettings().value(QStringLiteral("ui/lineHeight"), kDefaultLineHeight).toDouble(), 1.20, 2.20); }
+double Prefs::letterSpacing() const { return std::clamp(QSettings().value(QStringLiteral("ui/letterSpacing"), kDefaultLetterSpacing).toDouble(), -1.0, 4.0); }
+int Prefs::editorWidth() const { return std::clamp(QSettings().value(QStringLiteral("ui/editorWidth"), kDefaultEditorWidth).toInt(), 560, 1080); }
 int Prefs::editorMode() const { return std::clamp(QSettings().value(QStringLiteral("ui/editorMode"), 0).toInt(), 0, 3); }
 bool Prefs::reduceMotion() const { return QSettings().value(QStringLiteral("ui/reduceMotion"), false).toBool(); }
 QString Prefs::defaultNoteFolder() const { return QSettings().value(QStringLiteral("ui/defaultNoteFolder"), QString()).toString(); }
@@ -61,7 +67,26 @@ bool Prefs::anonymousStats() const { return QSettings().value(QStringLiteral("st
 
 void Prefs::setTheme(int v) { QSettings().setValue(QStringLiteral("ui/theme"), v); emit changed(); }
 void Prefs::setLang(int v) { QSettings().setValue(QStringLiteral("ui/lang"), v); emit changed(); }
-void Prefs::setFontSize(int v) { QSettings().setValue(QStringLiteral("ui/fontSize"), std::clamp(v, 13, 22)); emit changed(); }
+void Prefs::setFontSize(int v) { QSettings().setValue(QStringLiteral("ui/fontSize"), std::clamp(v, 12, 24)); emit changed(); }
+void Prefs::setLineHeight(double v) {
+    const double clamped = std::round(std::clamp(v, 1.20, 2.20) * 100.0) / 100.0;
+    QSettings().setValue(QStringLiteral("ui/lineHeight"), clamped);
+    emit changed();
+}
+void Prefs::setLetterSpacing(double v) {
+    const double clamped = std::round(std::clamp(v, -1.0, 4.0) * 10.0) / 10.0;
+    QSettings().setValue(QStringLiteral("ui/letterSpacing"), clamped);
+    emit changed();
+}
+void Prefs::setEditorWidth(int v) { QSettings().setValue(QStringLiteral("ui/editorWidth"), std::clamp(v, 560, 1080)); emit changed(); }
+void Prefs::resetTypography() {
+    QSettings s;
+    s.setValue(QStringLiteral("ui/fontSize"), kDefaultFontSize);
+    s.setValue(QStringLiteral("ui/lineHeight"), kDefaultLineHeight);
+    s.setValue(QStringLiteral("ui/letterSpacing"), kDefaultLetterSpacing);
+    s.setValue(QStringLiteral("ui/editorWidth"), kDefaultEditorWidth);
+    emit changed();
+}
 void Prefs::setEditorMode(int v) { QSettings().setValue(QStringLiteral("ui/editorMode"), std::clamp(v, 0, 3)); emit changed(); }
 void Prefs::setReduceMotion(bool v) { QSettings().setValue(QStringLiteral("ui/reduceMotion"), v); emit changed(); }
 void Prefs::setDefaultNoteFolder(const QString &v) { QSettings().setValue(QStringLiteral("ui/defaultNoteFolder"), v); emit changed(); }
@@ -107,12 +132,12 @@ QLabel *note(const QString &text, QWidget *parent) {
 const char *kModes[] = {"live", "source", "split", "read"};
 
 // Cross-device preferences, aligned with web/Tauri /me/prefs schema.
+// Typography (font size, line height, letter spacing, column width) stays local-only.
 void pushPrefs(Session *s) {
     if (!s || !s->isRemote() || !s->signedIn()) return;
     Prefs *p = Prefs::instance();
     s->api()->putJson(QStringLiteral("/me/prefs"),
                       QJsonObject{{"editorMode", QLatin1String(kModes[p->editorMode()])},
-                                  {"fontSize", p->fontSize()},
                                   {"defaultNoteFolder", p->defaultNoteFolder()},
                                   {"defaultNoteTitle", p->defaultNoteTitle()}},
                       s, [](const ApiReply &) {});
@@ -138,7 +163,7 @@ void collectFolderOptions(const QHash<QString, Folder> &folders, const QString &
 
 SettingsDialog::SettingsDialog(Session *session, QWidget *parent) : QDialog(parent), m_session(session) {
     setWindowTitle(T("设置"));
-    setMinimumSize(580, 580);
+    setMinimumSize(640, 620);
     auto *col = new QVBoxLayout(this);
     m_tabs = new QTabWidget(this);
     m_tabs->addTab(generalTab(), T("通用"));
@@ -159,12 +184,16 @@ void SettingsDialog::showVaultTab() {
 void SettingsDialog::showAboutTab() { m_tabs->setCurrentWidget(m_about); }
 
 QWidget *SettingsDialog::generalTab() {
+    auto *scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *w = new QWidget;
     auto *outer = new QVBoxLayout(w);
-    outer->setContentsMargins(20, 18, 20, 18);
-    outer->setSpacing(14);
+    outer->setContentsMargins(18, 16, 18, 16);
+    outer->setSpacing(12);
     auto *form = new QFormLayout;
-    form->setVerticalSpacing(12);
+    form->setVerticalSpacing(10);
     Prefs *p = Prefs::instance();
 
     auto *theme = new QComboBox(w);
@@ -185,16 +214,6 @@ QWidget *SettingsDialog::generalTab() {
     form->addRow(T("语言"), lang);
     form->addRow(QString(), langNote);
 
-    auto *size = new QSpinBox(w);
-    size->setRange(13, 22);
-    size->setSuffix(QStringLiteral(" px"));
-    size->setValue(p->fontSize());
-    connect(size, &QSpinBox::valueChanged, this, [this, p](int v) {
-        p->setFontSize(v);
-        pushPrefs(m_session);
-    });
-    form->addRow(T("正文字号"), size);
-
     auto *mode = new QComboBox(w);
     mode->setObjectName(QStringLiteral("defaultOpenModeBox"));
     mode->addItems({T("所见即所得"), T("源码"), T("双栏"), T("阅读模式")});
@@ -210,6 +229,78 @@ QWidget *SettingsDialog::generalTab() {
     connect(motion, &QCheckBox::toggled, p, &Prefs::setReduceMotion);
     form->addRow(QString(), motion);
     outer->addLayout(form);
+
+    // Local-only editor & reader typography settings (not synced to server).
+    auto *typoGroup = new QGroupBox(T("阅读与排版"), w);
+    typoGroup->setObjectName(QStringLiteral("typographyGroup"));
+    auto *typoCol = new QVBoxLayout(typoGroup);
+    typoCol->setSpacing(10);
+    auto *typoGrid = new QGridLayout;
+    typoGrid->setHorizontalSpacing(14);
+    typoGrid->setVerticalSpacing(10);
+    typoGrid->setColumnStretch(1, 1);
+    typoGrid->setColumnStretch(3, 1);
+
+    auto *size = new QSpinBox(typoGroup);
+    size->setObjectName(QStringLiteral("fontSizeSpin"));
+    size->setRange(12, 24);
+    size->setSuffix(QStringLiteral(" px"));
+    size->setValue(p->fontSize());
+    connect(size, &QSpinBox::valueChanged, p, &Prefs::setFontSize);
+    typoGrid->addWidget(new QLabel(T("正文字号"), typoGroup), 0, 0, Qt::AlignRight | Qt::AlignVCenter);
+    typoGrid->addWidget(size, 0, 1);
+
+    auto *lineHeight = new QDoubleSpinBox(typoGroup);
+    lineHeight->setObjectName(QStringLiteral("lineHeightSpin"));
+    lineHeight->setRange(1.20, 2.20);
+    lineHeight->setSingleStep(0.05);
+    lineHeight->setDecimals(2);
+    lineHeight->setSuffix(QStringLiteral(" ×"));
+    lineHeight->setValue(p->lineHeight());
+    connect(lineHeight, &QDoubleSpinBox::valueChanged, p, &Prefs::setLineHeight);
+    typoGrid->addWidget(new QLabel(T("行间距"), typoGroup), 0, 2, Qt::AlignRight | Qt::AlignVCenter);
+    typoGrid->addWidget(lineHeight, 0, 3);
+
+    auto *letterSpacing = new QDoubleSpinBox(typoGroup);
+    letterSpacing->setObjectName(QStringLiteral("letterSpacingSpin"));
+    letterSpacing->setRange(-1.0, 4.0);
+    letterSpacing->setSingleStep(0.2);
+    letterSpacing->setDecimals(1);
+    letterSpacing->setSuffix(QStringLiteral(" px"));
+    letterSpacing->setValue(p->letterSpacing());
+    connect(letterSpacing, &QDoubleSpinBox::valueChanged, p, &Prefs::setLetterSpacing);
+    typoGrid->addWidget(new QLabel(T("字间距"), typoGroup), 1, 0, Qt::AlignRight | Qt::AlignVCenter);
+    typoGrid->addWidget(letterSpacing, 1, 1);
+
+    auto *colWidth = new QSpinBox(typoGroup);
+    colWidth->setObjectName(QStringLiteral("editorWidthSpin"));
+    colWidth->setRange(560, 1080);
+    colWidth->setSingleStep(20);
+    colWidth->setSuffix(QStringLiteral(" px"));
+    colWidth->setValue(p->editorWidth());
+    connect(colWidth, &QSpinBox::valueChanged, p, &Prefs::setEditorWidth);
+    typoGrid->addWidget(new QLabel(T("正文宽度"), typoGroup), 1, 2, Qt::AlignRight | Qt::AlignVCenter);
+    typoGrid->addWidget(colWidth, 1, 3);
+    typoCol->addLayout(typoGrid);
+
+    auto *resetBtn = new QPushButton(T("恢复默认排版"), typoGroup);
+    resetBtn->setObjectName(QStringLiteral("resetTypographyBtn"));
+    connect(resetBtn, &QPushButton::clicked, this, [p, size, lineHeight, letterSpacing, colWidth] {
+        p->resetTypography();
+        const QSignalBlocker b1(size), b2(lineHeight), b3(letterSpacing), b4(colWidth);
+        size->setValue(p->fontSize());
+        lineHeight->setValue(p->lineHeight());
+        letterSpacing->setValue(p->letterSpacing());
+        colWidth->setValue(p->editorWidth());
+    });
+    auto *resetRow = new QHBoxLayout;
+    resetRow->setContentsMargins(0, 0, 0, 0);
+    resetRow->setSpacing(10);
+    resetRow->addWidget(resetBtn);
+    auto *typoHint = note(T("仅保存在本机，不会同步到云端，调整后实时生效。"), typoGroup);
+    resetRow->addWidget(typoHint, 1);
+    typoCol->addLayout(resetRow);
+    outer->addWidget(typoGroup);
 
     // Default New Note folder & title template.
     auto *tplGroup = new QGroupBox(T("新建笔记默认设置"), w);
@@ -238,8 +329,9 @@ QWidget *SettingsDialog::generalTab() {
     tplEdit->setPlaceholderText(T("留空则新建空白标题，支持 YYYY-MM-DD HH:mm 等"));
     tplForm->addRow(T("默认标题模板"), tplEdit);
 
-    auto *presetsRow = new QHBoxLayout;
-    presetsRow->setSpacing(6);
+    auto *presetsBox = new QVBoxLayout;
+    presetsBox->setContentsMargins(0, 0, 0, 0);
+    presetsBox->setSpacing(6);
     const QList<QPair<QString, QString>> presets{
         {QStringLiteral("YYYY-MM-DD"), QStringLiteral("YYYY-MM-DD")},
         {QStringLiteral("YYYY-MM-DD HH:mm"), QStringLiteral("YYYY-MM-DD HH:mm")},
@@ -247,15 +339,23 @@ QWidget *SettingsDialog::generalTab() {
         {QStringLiteral("YYYY年MM月DD日 ddd"), QStringLiteral("YYYY年MM月DD日 ddd")},
         {T("清空"), QString()},
     };
-    for (const auto &[label, val] : presets) {
+    auto *presetsRow1 = new QHBoxLayout;
+    presetsRow1->setSpacing(6);
+    auto *presetsRow2 = new QHBoxLayout;
+    presetsRow2->setSpacing(6);
+    for (int i = 0; i < presets.size(); ++i) {
+        const auto &[label, val] = presets[i];
         auto *btn = new QPushButton(label, tplGroup);
         btn->setFlat(false);
         btn->setFont(Theme::uiFont(11.5));
         connect(btn, &QPushButton::clicked, tplEdit, [tplEdit, val] { tplEdit->setText(val); });
-        presetsRow->addWidget(btn);
+        (i < 3 ? presetsRow1 : presetsRow2)->addWidget(btn);
     }
-    presetsRow->addStretch(1);
-    tplForm->addRow(QString(), presetsRow);
+    presetsRow1->addStretch(1);
+    presetsRow2->addStretch(1);
+    presetsBox->addLayout(presetsRow1);
+    presetsBox->addLayout(presetsRow2);
+    tplForm->addRow(QString(), presetsBox);
 
     auto *preview = mutedLabel(QString(), tplGroup, 12.5);
     preview->setObjectName(QStringLiteral("defaultNoteTitlePreview"));
@@ -279,9 +379,10 @@ QWidget *SettingsDialog::generalTab() {
     outer->addWidget(tplGroup);
 
     if (m_session && m_session->isRemote())
-        outer->addWidget(note(T("字号、编辑模式与新建笔记模板会同步到这个账户的其他设备。"), w));
+        outer->addWidget(note(T("编辑模式与新建笔记模板会同步到这个账户的其他设备；排版设置仅保存在本机。"), w));
     outer->addStretch(1);
-    return w;
+    scroll->setWidget(w);
+    return scroll;
 }
 
 QWidget *SettingsDialog::vaultTab() {

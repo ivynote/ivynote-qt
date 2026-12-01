@@ -44,6 +44,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -55,6 +56,8 @@
 #include <QScopeGuard>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSpinBox>
+#include <QAbstractTextDocumentLayout>
 #include <QTextBlock>
 #include <QTextBrowser>
 #include <QtTest>
@@ -1637,6 +1640,101 @@ private slots:
         QVERIFY(hasPrefs);
         QVERIFY(hasAbout);
         QVERIFY(hasQuit);
+    }
+
+    void typographySettingsAndCalibratedLayout() {
+        QSettings settings;
+        const QVariant prevFs = settings.value(QStringLiteral("ui/fontSize"));
+        const QVariant prevLh = settings.value(QStringLiteral("ui/lineHeight"));
+        const QVariant prevLs = settings.value(QStringLiteral("ui/letterSpacing"));
+        const QVariant prevEw = settings.value(QStringLiteral("ui/editorWidth"));
+        const auto restore = qScopeGuard([&] {
+            auto put = [&](const QString &k, const QVariant &v) {
+                if (v.isValid()) settings.setValue(k, v);
+                else settings.remove(k);
+            };
+            put(QStringLiteral("ui/fontSize"), prevFs);
+            put(QStringLiteral("ui/lineHeight"), prevLh);
+            put(QStringLiteral("ui/letterSpacing"), prevLs);
+            put(QStringLiteral("ui/editorWidth"), prevEw);
+        });
+
+        settings.remove(QStringLiteral("ui/fontSize"));
+        settings.remove(QStringLiteral("ui/lineHeight"));
+        settings.remove(QStringLiteral("ui/letterSpacing"));
+        settings.remove(QStringLiteral("ui/editorWidth"));
+
+        Prefs *p = Prefs::instance();
+        QCOMPARE(p->fontSize(), Prefs::kDefaultFontSize);
+        QCOMPARE(p->lineHeight(), Prefs::kDefaultLineHeight);
+        QCOMPARE(p->letterSpacing(), Prefs::kDefaultLetterSpacing);
+        QCOMPARE(p->editorWidth(), Prefs::kDefaultEditorWidth);
+
+        SettingsDialog dlg(nullptr);
+        auto *fsSpin = dlg.findChild<QSpinBox *>(QStringLiteral("fontSizeSpin"));
+        auto *lhSpin = dlg.findChild<QDoubleSpinBox *>(QStringLiteral("lineHeightSpin"));
+        auto *lsSpin = dlg.findChild<QDoubleSpinBox *>(QStringLiteral("letterSpacingSpin"));
+        auto *ewSpin = dlg.findChild<QSpinBox *>(QStringLiteral("editorWidthSpin"));
+        auto *resetBtn = dlg.findChild<QPushButton *>(QStringLiteral("resetTypographyBtn"));
+        QVERIFY(fsSpin && lhSpin && lsSpin && ewSpin && resetBtn);
+
+        fsSpin->setValue(14);
+        lhSpin->setValue(1.40);
+        lsSpin->setValue(1.2);
+        ewSpin->setValue(840);
+        QCOMPARE(p->fontSize(), 14);
+        QCOMPARE(p->lineHeight(), 1.40);
+        QCOMPARE(p->letterSpacing(), 1.2);
+        QCOMPARE(p->editorWidth(), 840);
+
+        resetBtn->click();
+        QCOMPARE(p->fontSize(), Prefs::kDefaultFontSize);
+        QCOMPARE(p->lineHeight(), Prefs::kDefaultLineHeight);
+        QCOMPARE(p->letterSpacing(), Prefs::kDefaultLetterSpacing);
+        QCOMPARE(p->editorWidth(), Prefs::kDefaultEditorWidth);
+        QCOMPARE(fsSpin->value(), Prefs::kDefaultFontSize);
+        QCOMPARE(lhSpin->value(), Prefs::kDefaultLineHeight);
+        QCOMPARE(lsSpin->value(), Prefs::kDefaultLetterSpacing);
+        QCOMPARE(ewSpin->value(), Prefs::kDefaultEditorWidth);
+
+        // Calibrated CSS-em line height: default 15px / 1.65 stays compact (not 175% CJK ballooning).
+        MarkdownEditor e;
+        e.resize(900, 600);
+        e.show();
+        e.setMarkdown(QStringLiteral("第一行文字\n## 二级标题\n第二行文字\n```\ncode1\ncode2\n```"));
+        auto *layout = e.document()->documentLayout();
+        const qreal bodyStepDefault = layout->blockBoundingRect(e.document()->findBlockByNumber(1)).top() -
+                                      layout->blockBoundingRect(e.document()->findBlockByNumber(0)).top();
+        QVERIFY2(bodyStepDefault < 31.0, qPrintable(QStringLiteral("body step too sparse: %1").arg(bodyStepDefault)));
+
+        // Adjusting lineHeight and letterSpacing updates block layout and font metrics cleanly.
+        e.setTypography(15, 1.30, 0.0);
+        const qreal tightLh = e.document()->firstBlock().blockFormat().lineHeight();
+        e.setTypography(15, 2.00, 2.0);
+        const qreal looseLh = e.document()->firstBlock().blockFormat().lineHeight();
+        QVERIFY(looseLh > tightLh);
+        QCOMPARE(e.document()->defaultFont().letterSpacingType(), QFont::AbsoluteSpacing);
+        QCOMPARE(e.document()->defaultFont().letterSpacing(), 2.0);
+
+        // Undo stack stays intact across typography changes.
+        e.moveCursor(QTextCursor::End);
+        QTest::keyClick(&e, Qt::Key_Return);
+        QTest::keyClicks(&e, QStringLiteral("more"));
+        e.setTypography(14, 1.50, 0.4);
+        e.undo();
+        QVERIFY(!e.markdown().endsWith(QStringLiteral("more")));
+
+        // NotePane propagates typography & column width to both editor and preview.
+        NotePane pane;
+        pane.resize(1000, 700);
+        pane.setTypography(14, 1.50, 0.6, 820);
+        QCOMPARE(pane.editor()->fontSize(), 14);
+        QCOMPARE(pane.editor()->lineHeight(), 1.50);
+        QCOMPARE(pane.editor()->letterSpacing(), 0.6);
+        QCOMPARE(pane.editor()->columnWidth(), 820);
+        QCOMPARE(pane.preview()->document()->defaultFont().pixelSize(), 14);
+        // QFont stores letter spacing in 26.6 fixed point (1/64 px).
+        QVERIFY(qAbs(pane.preview()->document()->defaultFont().letterSpacing() - 0.6) < 0.02);
     }
 };
 

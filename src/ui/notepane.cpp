@@ -219,7 +219,7 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
     // without padding the title starts exactly where the text does.
     m_title->setStyleSheet(QStringLiteral("QLineEdit{border:0;padding:0;margin:0;background:transparent;}"));
     m_title->setTextMargins(0, 0, 0, 0);
-    m_title->setFont(Theme::serif(30));
+    m_title->setFont(Theme::serif(26));
     m_title->setPlaceholderText(T("无标题"));
     m_title->setMaxLength(300);
     m_title->setAttribute(Qt::WA_MacShowFocusRect, false);
@@ -1101,13 +1101,13 @@ void NotePane::applyViewState() {
 
     if (m_reading) {
         m_editor->hide();
-        m_preview->setColumnWidth(680);
+        m_preview->setColumnWidth(m_editorWidth);
         m_preview->show();
     } else {
         m_editor->show();
         m_preview->setColumnWidth(0);
         m_preview->setVisible(m_mode == EditorMode::Split);
-        m_editor->setColumnWidth(m_mode == EditorMode::Split ? 560 : 680);
+        m_editor->setColumnWidth(m_mode == EditorMode::Split ? std::min(m_editorWidth, 600) : m_editorWidth);
     }
     placeTopBar();
     alignHead();
@@ -1427,8 +1427,22 @@ void NotePane::prepareOpenMode(EditorMode mode, bool reading) {
 }
 
 void NotePane::setFontSize(int px) {
-    m_editor->setFontSize(px);
-    m_preview->setBaseSize(px);
+    setTypography(px, m_lineHeight, m_letterSpacing, m_editorWidth);
+}
+
+void NotePane::setTypography(int px, qreal lineHeight, qreal letterSpacing, int editorWidth) {
+    m_fontSize = std::clamp(px, 12, 24);
+    m_lineHeight = std::clamp(lineHeight, 1.20, 2.20);
+    m_letterSpacing = std::clamp(letterSpacing, -1.0, 4.0);
+    m_editorWidth = std::clamp(editorWidth, 560, 1080);
+    QFont titleFont = Theme::serif(std::clamp(qRound(m_fontSize * 1.75), 22, 36));
+    if (!qFuzzyIsNull(m_letterSpacing)) titleFont.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
+    m_title->setFont(titleFont);
+    m_editor->setTypography(m_fontSize, m_lineHeight, m_letterSpacing);
+    m_preview->setTypography(m_fontSize, m_lineHeight, m_letterSpacing);
+    if (m_reading) m_preview->setColumnWidth(m_editorWidth);
+    else m_editor->setColumnWidth(m_mode == EditorMode::Split ? std::min(m_editorWidth, 600) : m_editorWidth);
+    alignHead();
 }
 
 void NotePane::toggleOutline() {

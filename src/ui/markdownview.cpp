@@ -83,9 +83,21 @@ MarkdownView::MarkdownView(QWidget *parent) : QTextBrowser(parent) {
 }
 
 void MarkdownView::setBaseSize(int px) {
-    if (m_px == px) return;
-    m_px = px;
-    setFont(Theme::uiFont(px));
+    setTypography(px, m_lineHeight, m_letterSpacing);
+}
+
+void MarkdownView::setTypography(int px, qreal lineHeight, qreal letterSpacing) {
+    const int nextPx = std::clamp(px, 12, 24);
+    const qreal nextLh = std::round(std::clamp(lineHeight, 1.20, 2.20) * 100.0) / 100.0;
+    const qreal nextLs = std::round(std::clamp(letterSpacing, -1.0, 4.0) * 10.0) / 10.0;
+    if (m_px == nextPx && qFuzzyCompare(m_lineHeight, nextLh) && qFuzzyCompare(m_letterSpacing + 10.0, nextLs + 10.0)) return;
+    m_px = nextPx;
+    m_lineHeight = nextLh;
+    m_letterSpacing = nextLs;
+    QFont f = Theme::uiFont(m_px);
+    if (!qFuzzyIsNull(m_letterSpacing)) f.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
+    document()->setDefaultFont(f);
+    setFont(f);
     restyle();
 }
 
@@ -117,38 +129,42 @@ QRect MarkdownView::textColumn() const {
 }
 
 void MarkdownView::restyle() {
-    // Sizes and spacing from the web client's .prose-ivy (app.css).
+    // Sizes and spacing calibrated to the web client's .prose-ivy (app.css).
     const Tokens &k = Theme::t();
     const qreal px = m_px;
-    const QString serif = Theme::serif(16).families().value(0, QStringLiteral("serif"));
-    const QString mono = Theme::mono(13).families().value(0, QStringLiteral("monospace"));
+    QFont baseFont = Theme::uiFont(m_px);
+    if (!qFuzzyIsNull(m_letterSpacing)) baseFont.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
+    document()->setDefaultFont(baseFont);
+    setFont(baseFont);
+    const QString serif = Theme::serif(m_px).families().value(0, QStringLiteral("serif"));
+    const QString mono = Theme::mono(std::max(12, qRound(px * 0.85))).families().value(0, QStringLiteral("monospace"));
     auto c = [](const QColor &x) { return x.name(QColor::HexArgb); };
     QString css = QStringLiteral(
         "body{color:%1;font-size:%17px;}"
-        "p{margin-top:16px;margin-bottom:16px;}"
+        "p{margin-top:10px;margin-bottom:10px;}"
         "h1,h2,h3{font-family:'%2';font-weight:600;color:%1;}"
-        "h1{font-size:%3px;margin-top:40px;margin-bottom:12px;}"
-        "h2{font-size:%4px;margin-top:36px;margin-bottom:8px;}"
-        "h3{font-size:%5px;margin-top:28px;margin-bottom:8px;}"
-        "h4,h5,h6{font-size:%6px;font-weight:600;margin-top:24px;margin-bottom:6px;}"
-        "ul,ol{margin-top:16px;margin-bottom:16px;}"
-        "li{margin-top:6px;margin-bottom:6px;}"
+        "h1{font-size:%3px;margin-top:26px;margin-bottom:8px;}"
+        "h2{font-size:%4px;margin-top:22px;margin-bottom:6px;}"
+        "h3{font-size:%5px;margin-top:18px;margin-bottom:6px;}"
+        "h4,h5,h6{font-size:%6px;font-weight:600;margin-top:14px;margin-bottom:4px;}"
+        "ul,ol{margin-top:10px;margin-bottom:10px;}"
+        "li{margin-top:3px;margin-bottom:3px;}"
         "a{color:%7;text-decoration:none;} a.missing{color:%8;}"
         "code{font-family:'%9';font-size:%10px;background-color:%11;}"
         "pre{font-family:'%9';font-size:%10px;margin:0px;}"
-        "table.c{margin-top:20px;margin-bottom:20px;} td.c{background-color:%11;padding:16px 20px;}"
-        "table.q{margin-top:20px;margin-bottom:20px;} td.qb{background-color:%12;} td.qt{padding-left:18px;color:%13;font-family:'%2';}"
-        "table.t{margin-top:12px;margin-bottom:12px;} td.tb{padding-top:3px;padding-bottom:3px;}"
-        "td.tm{padding-top:3px;padding-bottom:3px;color:%14;}"
-        "td.ti{padding-top:3px;padding-bottom:3px;} td.td{padding-top:3px;padding-bottom:3px;color:%8;text-decoration:line-through;}"
-        "table.g{margin-top:20px;margin-bottom:20px;font-size:%17px;border-collapse:collapse;}"
-        "td.g,th.g{padding:8px 12px;border-bottom:1px solid %15;}"
+        "table.c{margin-top:14px;margin-bottom:14px;} td.c{background-color:%11;padding:12px 16px;}"
+        "table.q{margin-top:14px;margin-bottom:14px;} td.qb{background-color:%12;} td.qt{padding-left:16px;color:%13;font-family:'%2';}"
+        "table.t{margin-top:8px;margin-bottom:8px;} td.tb{padding-top:2px;padding-bottom:2px;}"
+        "td.tm{padding-top:2px;padding-bottom:2px;color:%14;}"
+        "td.ti{padding-top:2px;padding-bottom:2px;} td.td{padding-top:2px;padding-bottom:2px;color:%8;text-decoration:line-through;}"
+        "table.g{margin-top:14px;margin-bottom:14px;font-size:%17px;border-collapse:collapse;}"
+        "td.g,th.g{padding:7px 10px;border-bottom:1px solid %15;}"
         "th.g{color:%8;font-weight:500;}"
-        "table.hr{margin-top:24px;margin-bottom:24px;} td.hr{border-bottom:1px solid %15;font-size:1px;}"
+        "table.hr{margin-top:18px;margin-bottom:18px;} td.hr{border-bottom:1px solid %15;font-size:1px;}"
         ".mark{background-color:%16;} .file{color:%7;}");
-    css = css.arg(k.ink.name(), serif, QString::number(qRound(px * 1.6)), QString::number(qRound(px * 1.3)), QString::number(qRound(px * 1.1)),
+    css = css.arg(k.ink.name(), serif, QString::number(qRound(px * 1.55)), QString::number(qRound(px * 1.28)), QString::number(qRound(px * 1.12)),
                   QString::number(px), k.ivy.name(), k.muted.name(), mono)
-              .arg(QString::number(qRound(px * 0.85)), k.codeBg.name(), c(Theme::alpha(k.ivy, 0.35)), k.ink2.name(), k.faint.name(),
+              .arg(QString::number(std::max(12, qRound(px * 0.85))), k.codeBg.name(), c(Theme::alpha(k.ivy, 0.35)), k.ink2.name(), k.faint.name(),
                    k.line.name(), c(Theme::alpha(k.warn, 0.22)), QString::number(m_px));
     css += QStringLiteral(
         ".task-due{font-size:%1px;color:%2;background-color:%3;text-decoration:none;}"
@@ -211,24 +227,39 @@ void MarkdownView::setMarkdown(const QString &markdown, RenderOptions opts, cons
         }
     }
     setHtml(html);
-    // Line height as on the web: 1.85 em for text, 1.7 for code, snug
-    // headings. Qt scales the font's own height (tall for CJK fonts), so the
-    // factor is worked out per block. Lines holding an image stay natural.
+    // Calibrate line height in CSS em relative to font size so CJK fonts never
+    // balloon; lines holding an image stay natural.
     QTextCursor cur(document());
     cur.beginEditBlock();
     bool first = true;
     const QFont base = document()->defaultFont();
+    const bool applyLs = !qFuzzyIsNull(m_letterSpacing);
+    QTextCharFormat lsFmt;
+    if (applyLs) {
+        lsFmt.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+        lsFmt.setFontLetterSpacing(m_letterSpacing);
+    }
+    const qreal headEm = std::clamp(m_lineHeight * 0.82, 1.15, 1.50);
+    const qreal codeEm = std::clamp(m_lineHeight - 0.15, 1.15, 2.0);
     for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
         QTextBlockFormat bf;
         const QTextBlockFormat now = b.blockFormat();
         bool image = false;
         QFont font = b.charFormat().font().resolve(base);
         if (b.begin() != b.end()) font = b.begin().fragment().charFormat().font().resolve(base);
-        for (auto it = b.begin(); !it.atEnd() && !image; ++it) image = it.fragment().charFormat().isImageFormat();
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            if (it.fragment().charFormat().isImageFormat()) {
+                image = true;
+            } else if (applyLs) {
+                cur.setPosition(it.fragment().position());
+                cur.setPosition(it.fragment().position() + it.fragment().length(), QTextCursor::KeepAnchor);
+                cur.mergeCharFormat(lsFmt);
+            }
+        }
         const qreal size = font.pixelSize() > 0 ? font.pixelSize() : font.pointSizeF() * logicalDpiY() / 72.0;
-        const qreal em = now.headingLevel() > 0 && now.headingLevel() <= 2 ? 1.375 : now.nonBreakableLines() ? 1.7 : 1.85;
+        const qreal em = now.headingLevel() > 0 ? headEm : now.nonBreakableLines() ? codeEm : m_lineHeight;
         const qreal natural = QFontMetricsF(font).height();
-        const int h = image || natural <= 0 ? 100 : std::max(100, int(std::round(100 * em * size / natural)));
+        const int h = image || natural <= 0 ? 100 : std::clamp(int(std::round(100.0 * em * size / natural)), 85, 260);
         bf.setLineHeight(h, QTextBlockFormat::ProportionalHeight);
         if (first) bf.setTopMargin(0); // like .prose-ivy > :first-child
         first = false;

@@ -16,11 +16,19 @@ enum class OpenMode { Live = 0, Source = 1, Split = 2, Read = 3 };
 class Prefs : public QObject {
     Q_OBJECT
 public:
+    static constexpr int kDefaultFontSize = 15;
+    static constexpr double kDefaultLineHeight = 1.65;
+    static constexpr double kDefaultLetterSpacing = 0.0;
+    static constexpr int kDefaultEditorWidth = 720;
+
     static Prefs *instance();
-    int theme() const;        // Theme::Mode
-    int lang() const;         // i18n::Lang
-    int fontSize() const;     // 13-22
-    int editorMode() const;   // OpenMode (0=Live, 1=Source, 2=Split, 3=Read)
+    int theme() const;          // Theme::Mode
+    int lang() const;           // i18n::Lang
+    int fontSize() const;       // 12-24 px (local-only)
+    double lineHeight() const;  // 1.20-2.20 em (local-only)
+    double letterSpacing() const; // -1.0..4.0 px (local-only)
+    int editorWidth() const;    // 560-1080 px (local-only)
+    int editorMode() const;     // OpenMode (0=Live, 1=Source, 2=Split, 3=Read)
     bool reduceMotion() const;
     QString defaultNoteFolder() const;
     QString defaultNoteTitle() const;
@@ -30,6 +38,10 @@ public:
     void setTheme(int v);
     void setLang(int v);
     void setFontSize(int v);
+    void setLineHeight(double v);
+    void setLetterSpacing(double v);
+    void setEditorWidth(int v);
+    void resetTypography();
     void setEditorMode(int v);
     void setReduceMotion(bool v);
     void setDefaultNoteFolder(const QString &v);

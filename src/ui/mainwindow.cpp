@@ -360,7 +360,10 @@ bool MainWindow::openVault(const QString &id) {
     m_sync->setSession(s);
     m_pane->setSession(s);
     applyOpenMode(Prefs::instance()->editorMode());
-    m_pane->setFontSize(Prefs::instance()->fontSize());
+    {
+        Prefs *p = Prefs::instance();
+        m_pane->setTypography(p->fontSize(), p->lineHeight(), p->letterSpacing(), p->editorWidth());
+    }
     connect(s->engine(), &SyncEngine::conflict, this, [this](const QString &origId, const QString &copyId) {
         Toaster::show(T("同一处被两台设备修改，另一份内容已存为冲突副本"), false, T("对比差异"), [this, origId, copyId] { openDiff(origId, copyId); });
     });
@@ -460,11 +463,9 @@ void MainWindow::syncPrefsFromServer() {
         if (!self || !r.ok) return;
         const QJsonObject o = r.json.toObject();
         const QString mode = o.value(QLatin1String("editorMode")).toString();
-        const int size = o.value(QLatin1String("fontSize")).toInt();
         Prefs *p = Prefs::instance();
         const QStringList modes{QStringLiteral("live"), QStringLiteral("source"), QStringLiteral("split"), QStringLiteral("read")};
         if (modes.contains(mode) && modes.indexOf(mode) != p->editorMode()) p->setEditorMode(int(modes.indexOf(mode)));
-        if (size >= 13 && size <= 22 && size != p->fontSize()) p->setFontSize(size);
         if (o.contains(QLatin1String("defaultNoteFolder")) && o.value(QLatin1String("defaultNoteFolder")).isString()) {
             const QString folder = o.value(QLatin1String("defaultNoteFolder")).toString();
             if (folder != p->defaultNoteFolder()) p->setDefaultNoteFolder(folder);
@@ -491,7 +492,7 @@ void MainWindow::applyPrefs() {
     Theme::setReducedMotion(p->reduceMotion());
     if (Theme::instance()->mode() != Theme::Mode(p->theme())) Theme::instance()->setMode(Theme::Mode(p->theme()));
     i18n::setLang(i18n::Lang(p->lang()));
-    m_pane->setFontSize(p->fontSize());
+    m_pane->setTypography(p->fontSize(), p->lineHeight(), p->letterSpacing(), p->editorWidth());
     if (p->editorMode() != m_appliedOpenMode) {
         m_appliedOpenMode = p->editorMode();
         applyOpenMode(m_appliedOpenMode);

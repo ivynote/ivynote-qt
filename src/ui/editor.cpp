@@ -21,6 +21,7 @@
 #include <QClipboard>
 #include <QTextDocumentFragment>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QContextMenuEvent>
 #include <QFrame>
 #include <QKeyEvent>
@@ -326,7 +327,7 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     p.setColor(QPalette::Base, Theme::t().surface);
     p.setColor(QPalette::Window, Theme::t().surface);
     setPalette(p);
-    setFontSize(16);
+    setTypography(m_px, m_lineHeight, m_letterSpacing);
 }
 
 MarkdownEditor::~MarkdownEditor() {
@@ -357,25 +358,59 @@ void MarkdownEditor::setMarkdown(const QString &text) {
     updateActive();
 }
 
+void MarkdownEditor::updateLineHeightCache() {
+    auto proportionalPercent = [](qreal targetEm, qreal fontPx, qreal naturalHeight) -> int {
+        if (naturalHeight <= 0.0) return 100;
+        return std::clamp(int(std::round(100.0 * targetEm * fontPx / naturalHeight)), 85, 260);
+    };
+    const bool live = m_hl->mode() == MarkdownHighlighter::Live;
+    const int bodyPx = live ? m_px : std::max(12, m_px - 2);
+    const QFont bodyFont = live ? Theme::uiFont(bodyPx) : Theme::mono(bodyPx);
+    m_bodyLhPct = proportionalPercent(m_lineHeight, bodyPx, QFontMetricsF(bodyFont).height());
+
+    const int codePx = live ? std::max(12, qRound(m_px * 0.85)) : std::max(12, m_px - 2);
+    const QFont codeFont = Theme::mono(codePx);
+    const qreal codeEm = std::clamp(m_lineHeight - 0.15, 1.15, 2.0);
+    m_codeLhPct = proportionalPercent(codeEm, codePx, QFontMetricsF(codeFont).height());
+
+    static constexpr qreal kHeadingScale[6] = {1.55, 1.28, 1.12, 1.0, 1.0, 1.0};
+    const qreal headEm = std::clamp(m_lineHeight * 0.82, 1.15, 1.50);
+    for (int i = 0; i < 6; ++i) {
+        const qreal headPx = m_px * kHeadingScale[i];
+        const QFont headFont = Theme::serif(headPx, QFont::DemiBold);
+        m_headingLhPct[i] = proportionalPercent(headEm, headPx, QFontMetricsF(headFont).height());
+    }
+}
+
 QTextBlockFormat MarkdownEditor::blockFormatFor(const QTextBlock &b) const {
     // Spacing and indents by kind: code sits inset on its panel, wrapped
-    // lines of lists and quotes hang under their text.
+    // lines of lists and quotes hang under their text. Line height is
+    // calibrated in CSS em relative to font size so CJK fonts never balloon.
     const bool live = m_hl->mode() == MarkdownHighlighter::Live;
     const auto *info = static_cast<BlockInfo *>(b.userData());
     QTextBlockFormat f;
-    int lh = live ? 175 : 165;
-    qreal left = 0, indent = 0;
+    int lh = m_bodyLhPct;
+    qreal left = 0, right = 0, indent = 0, top = 0;
     if (info && (info->kind == BlockInfo::Code || info->kind == BlockInfo::Fence)) {
         left = 16;
-        lh = 150;
+        right = 16;
+        lh = m_codeLhPct;
+    } else if (live && info && info->kind == BlockInfo::Heading && info->level >= 1 && info->level <= 6) {
+        lh = m_headingLhPct[info->level - 1];
+        if (b.blockNumber() > 0) {
+            static constexpr qreal kTop[] = {6, 4, 2, 0, 0, 0};
+            top = kTop[info->level - 1];
+        }
     } else if (info && info->hang > 0) {
         left = std::round(info->hang);
         indent = -left;
     }
     f.setLineHeight(lh, QTextBlockFormat::ProportionalHeight);
     f.setLeftMargin(left);
-    f.setRightMargin(info && (info->kind == BlockInfo::Code || info->kind == BlockInfo::Fence) ? 16 : 0);
+    f.setRightMargin(right);
     f.setTextIndent(indent);
+    f.setTopMargin(top);
+    f.setBottomMargin(0);
     return f;
 }
 
@@ -390,7 +425,8 @@ void MarkdownEditor::relayout(const QList<int> &blocks, bool afterEdit) {
         const QTextBlockFormat want = blockFormatFor(b);
         const QTextBlockFormat now = b.blockFormat();
         if (now.lineHeight() != want.lineHeight() || now.lineHeightType() != want.lineHeightType() || now.leftMargin() != want.leftMargin() ||
-            now.rightMargin() != want.rightMargin() || now.textIndent() != want.textIndent())
+            now.rightMargin() != want.rightMargin() || now.textIndent() != want.textIndent() || now.topMargin() != want.topMargin() ||
+            now.bottomMargin() != want.bottomMargin())
             changes.append({b.position(), want});
     }
     if (changes.isEmpty()) return;
@@ -500,30 +536,55 @@ void MarkdownEditor::setMode(MarkdownHighlighter::Mode m) {
     if (m_hl->mode() == m) return;
     m_loading = true;
     m_hl->setMode(m);
-    setFontSize(m_px);
-    applyLineHeight();
+    m_typographyReady = false;
+    setTypography(m_px, m_lineHeight, m_letterSpacing);
     m_loading = false;
     updateActive();
     viewport()->update();
 }
 
 void MarkdownEditor::setFontSize(int px) {
+    setTypography(px, m_lineHeight, m_letterSpacing);
+}
+
+void MarkdownEditor::setTypography(int px, qreal lineHeight, qreal letterSpacing) {
+    const int nextPx = std::clamp(px, 12, 24);
+    const qreal nextLh = std::round(std::clamp(lineHeight, 1.20, 2.20) * 100.0) / 100.0;
+    const qreal nextLs = std::round(std::clamp(letterSpacing, -1.0, 4.0) * 10.0) / 10.0;
+    if (m_typographyReady && m_px == nextPx && qFuzzyCompare(m_lineHeight, nextLh) &&
+        qFuzzyCompare(m_letterSpacing + 10.0, nextLs + 10.0))
+        return;
     const bool loading = m_loading;
     m_loading = true;
-    m_px = std::clamp(px, 13, 22);
+    m_typographyReady = true;
+    m_px = nextPx;
+    m_lineHeight = nextLh;
+    m_letterSpacing = nextLs;
     const bool live = m_hl->mode() == MarkdownHighlighter::Live;
-    QFont f = live ? Theme::uiFont(m_px) : Theme::mono(std::max(13, m_px - 2));
+    QFont f = live ? Theme::uiFont(m_px) : Theme::mono(std::max(12, m_px - 2));
+    if (!qFuzzyIsNull(m_letterSpacing)) f.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
     document()->setDefaultFont(f);
     setFont(f);
-    m_hl->setFontSize(m_px);
-    m_hl->rehighlight();
-    if (!document()->isEmpty()) applyLineHeight();
+    updateLineHeightCache();
+    m_hl->setTypography(m_px, m_letterSpacing, m_bodyLhPct / 100.0, m_codeLhPct / 100.0);
+    applyLineHeight();
     m_loading = loading;
+    viewport()->update();
 }
 
 void MarkdownEditor::setColumnWidth(int maxWidth) {
-    m_maxColumn = maxWidth;
+    const int clamped = std::clamp(maxWidth, 400, 1400);
+    if (m_maxColumn == clamped) return;
+    const int before = m_hl->property("cw").toInt();
+    m_maxColumn = clamped;
     updateMargins();
+    const int cw = std::min(m_maxColumn, width() - 2 * std::max(24, (width() - m_maxColumn) / 2));
+    if (cw != before && cw > 0) {
+        m_hl->setProperty("cw", cw);
+        m_hl->rehighlight();
+    }
+    positionTableCell();
+    if (m_popup->isVisible()) positionInlinePopup();
 }
 
 void MarkdownEditor::updateMargins() {
@@ -970,7 +1031,9 @@ bool MarkdownEditor::editTableCell(int row, int column) {
     m_cellSaveStarted = false;
     m_cellSaveRevision = -1;
     m_cellEdit->setText(table.rows[row][column]);
-    m_cellEdit->setFont(Theme::uiFont(m_px - 2));
+    QFont cellFont = Theme::uiFont(std::max(11, m_px - 2));
+    if (!qFuzzyIsNull(m_letterSpacing)) cellFont.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
+    m_cellEdit->setFont(cellFont);
     setActiveLines(-1, -1);
     m_cellEdit->show();
     positionTableCell();
@@ -1137,7 +1200,9 @@ void MarkdownEditor::paintTableRow(QPainter &p, const QTextBlock &block, const Q
     p.setPen(QPen(Theme::dark() ? k.line.lighter(125) : k.line, 1));
     p.drawLine(QPointF(left, bottom), QPointF(right, bottom));
     const QStringList cells = md::tableCells(block.text());
-    p.setFont(Theme::uiFont(m_px - 2, info->tableRow == 0 ? QFont::Medium : QFont::Normal));
+    QFont cellFont = Theme::uiFont(std::max(11, m_px - 2), info->tableRow == 0 ? QFont::Medium : QFont::Normal);
+    if (!qFuzzyIsNull(m_letterSpacing)) cellFont.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
+    p.setFont(cellFont);
     p.setPen(info->tableRow == 0 ? k.muted : k.ink);
     for (int c = 0; c < g.cols && c < cells.size(); ++c) {
         const QRectF cell(left + g.x[c] + 12, top + 8, g.x[c + 1] - g.x[c] - 24, bottom - top - 8);

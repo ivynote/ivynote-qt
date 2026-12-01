@@ -84,6 +84,24 @@ protected:
 };
 } // namespace
 
+QFont MarkdownHighlighter::withSpacing(QFont f) const {
+    if (!qFuzzyIsNull(m_letterSpacing)) f.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
+    return f;
+}
+
+void MarkdownHighlighter::rebuildFonts() {
+    m_monoLiveFont = withSpacing(Theme::mono(std::max(12, qRound(m_px * 0.85))));
+    m_monoSourceFont = withSpacing(Theme::mono(std::max(12, m_px - 2)));
+    m_inlineCodeFont = withSpacing(Theme::mono(std::max(11, qRound(m_px * 0.85))));
+    m_quoteFont = withSpacing(Theme::serif(m_px, QFont::Normal));
+    static constexpr qreal kHeadingScale[6] = {1.55, 1.28, 1.12, 1.0, 1.0, 1.0};
+    for (int i = 0; i < 6; ++i) {
+        QFont f = m_mode == Live ? Theme::serif(m_px * kHeadingScale[i], QFont::DemiBold) : Theme::mono(std::max(12, m_px - 2));
+        if (m_mode != Live) f.setBold(true);
+        m_headingFonts[i] = withSpacing(f);
+    }
+}
+
 qreal MarkdownHighlighter::advance(const QTextCharFormat &f, const QString &text) const {
     if (text.isEmpty()) return 0;
     QFont font = f.font().resolve(document()->defaultFont());
@@ -97,9 +115,10 @@ QTextCharFormat MarkdownHighlighter::tallChar(qreal height, qreal lineFactor) co
     // One invisible, nearly zero-width character sized so its line is
     // `height` tall: images, table rows and code padding use it.
     if (m_tallRatio <= 0) m_tallRatio = QFontMetricsF(Theme::uiFont(100)).height() / 100.0;
+    const qreal factor = lineFactor > 0.0 ? lineFactor : m_bodyLineFactor;
     QTextCharFormat tall;
     tall.setForeground(Qt::transparent);
-    tall.setProperty(QTextFormat::FontPixelSize, std::max(1, int(std::round(height / (m_tallRatio * lineFactor)))));
+    tall.setProperty(QTextFormat::FontPixelSize, std::max(1, int(std::round(height / (m_tallRatio * std::max(0.5, factor))))));
     tall.setFontLetterSpacingType(QFont::PercentageSpacing);
     tall.setFontLetterSpacing(1);
     return tall;
@@ -115,8 +134,10 @@ const QString &MarkdownHighlighter::referenceDefinitions() const {
 }
 
 MarkdownHighlighter::MarkdownHighlighter(QTextDocument *doc) : QSyntaxHighlighter(doc) {
+    rebuildFonts();
     connect(Theme::instance(), &Theme::changed, this, [this] {
         m_tallRatio = 0;
+        rebuildFonts();
         rehighlight();
     });
     m_referenceTimer.setSingleShot(true);
@@ -136,12 +157,25 @@ MarkdownHighlighter::MarkdownHighlighter(QTextDocument *doc) : QSyntaxHighlighte
 void MarkdownHighlighter::setMode(Mode m) {
     if (m_mode == m) return;
     m_mode = m;
+    rebuildFonts();
     rehighlight();
 }
 
 void MarkdownHighlighter::setFontSize(int px) {
-    if (m_px == px) return;
+    setTypography(px, m_letterSpacing, m_bodyLineFactor, m_codeLineFactor);
+}
+
+void MarkdownHighlighter::setTypography(int px, qreal letterSpacing, qreal bodyLineFactor, qreal codeLineFactor) {
+    const qreal safeBody = std::clamp(bodyLineFactor, 0.85, 2.60);
+    const qreal safeCode = std::clamp(codeLineFactor, 0.85, 2.60);
+    if (m_px == px && qFuzzyCompare(m_letterSpacing + 10.0, letterSpacing + 10.0) &&
+        qFuzzyCompare(m_bodyLineFactor, safeBody) && qFuzzyCompare(m_codeLineFactor, safeCode))
+        return;
     m_px = px;
+    m_letterSpacing = letterSpacing;
+    m_bodyLineFactor = safeBody;
+    m_codeLineFactor = safeCode;
+    rebuildFonts();
     rehighlight();
 }
 
@@ -192,19 +226,20 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         MarkdownHighlighter *h;
         int num;
         int kind;
+        int level;
         qreal hang;
         BlockInfo *info = nullptr;
         ~Watch() {
-            if (info && (int(info->kind) != kind || info->hang != hang)) h->m_changed.insert(num);
+            if (info && (int(info->kind) != kind || info->level != level || info->hang != hang)) h->m_changed.insert(num);
         }
     };
     const auto *old = static_cast<BlockInfo *>(currentBlockUserData());
-    Watch watch{this, num, old ? int(old->kind) : int(BlockInfo::Text), old ? old->hang : 0.0};
+    Watch watch{this, num, old ? int(old->kind) : int(BlockInfo::Text), old ? old->level : 0, old ? old->hang : 0.0};
     auto *info = new BlockInfo;
     info->active = active;
     setCurrentBlockUserData(info);
     watch.info = info;
-    const QFont mono = Theme::mono(live ? std::max(13, int(m_px * 0.85)) : std::max(13, m_px - 2));
+    const QFont &mono = live ? m_monoLiveFont : m_monoSourceFont;
 
     QTextCharFormat faint;
     faint.setForeground(k.faint);
@@ -220,7 +255,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         if (!active && live) {
             // The fence vanishes but keeps a little height: the panel's padding.
             hide(0, int(text.size()));
-            if (!text.isEmpty()) setFormat(0, 1, tallChar(m_px * 0.55, 1.5));
+            if (!text.isEmpty()) setFormat(0, 1, tallChar(m_px * 0.55, m_codeLineFactor));
         }
         return;
     }
@@ -278,7 +313,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
             doc->loader = imageLoader;
             doc->imageWidth = std::max(1, m_columnWidth - 8);
             doc->setDocumentMargin(0);
-            doc->setDefaultFont(Theme::uiFont(m_px));
+            doc->setDefaultFont(withSpacing(Theme::uiFont(m_px)));
             doc->setDefaultStyleSheet(QStringLiteral("p{margin:0;color:%1;}a{color:%2;}code{background:%3;}").arg(k.ink.name(), k.ivy.name(), k.codeBg.name()));
             // Give paragraph images their own visual line; a full-width
             // photo must not leave one orphaned character beside it.
@@ -332,10 +367,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     if (auto m = re(R"(^(#{1,6})(\s+))").match(text); m.hasMatch()) {
         if (info->kind != BlockInfo::Image) info->kind = BlockInfo::Heading;
         info->level = int(m.capturedLength(1));
-        static const qreal scale[] = {1.6, 1.3, 1.1, 1.0, 1.0, 1.0};
-        QFont f = live ? Theme::serif(m_px * scale[info->level - 1], QFont::DemiBold) : Theme::mono(std::max(13, m_px - 2));
-        if (!live) f.setBold(true);
-        base = fontFormat(f);
+        base = fontFormat(m_headingFonts[info->level - 1]);
         base.setForeground(k.ink);
         setFormat(0, int(text.size()), base);
         from = int(m.capturedEnd());
@@ -366,7 +398,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     if (auto m = re(R"(^(\s{0,3}>\s?))").match(text); m.hasMatch()) {
         info->kind = BlockInfo::Quote;
         if (live) {
-            base = fontFormat(Theme::serif(m_px, QFont::Normal));
+            base = fontFormat(m_quoteFont);
             base.setForeground(k.ink2);
             setFormat(0, int(text.size()), base);
         }
@@ -374,7 +406,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         // The marker keeps the same width shown or hidden (the bar is drawn
         // in it), so revealing the source never shifts the text; wrapped
         // lines hang under the text, not under the bar.
-        QTextCharFormat mark = live ? base : fontFormat(Theme::mono(std::max(13, m_px - 2)));
+        QTextCharFormat mark = live ? base : fontFormat(m_monoSourceFont);
         mark.setForeground(live && !active ? QColor(Qt::transparent) : k.faint);
         if (live) {
             mark.setFontLetterSpacingType(QFont::AbsoluteSpacing);
@@ -478,7 +510,7 @@ bool MarkdownHighlighter::tableBlock(const QString &text, BlockInfo *info, bool 
         return true;
     }
     // Source: monospace so the columns line up, pipes and dashes quiet.
-    QTextCharFormat base = fontFormat(live ? mono : Theme::mono(std::max(13, m_px - 2)));
+    QTextCharFormat base = fontFormat(live ? mono : m_monoSourceFont);
     base.setForeground(k.ink2);
     if (info->tableRow == 0) base.setFontWeight(QFont::DemiBold);
     setFormat(0, int(text.size()), base);
@@ -504,11 +536,13 @@ MarkdownHighlighter::TableGeometry MarkdownHighlighter::tableGeometry(const QTex
     if (!isHeader(start)) return {};
     // One pass per table and edit, shared by every row.
     const int rev = document()->revision();
-    if (m_tableRevision != rev || m_tablePx != m_px || m_tableWidth != m_columnWidth) {
+    if (m_tableRevision != rev || m_tablePx != m_px || m_tableWidth != m_columnWidth ||
+        !qFuzzyCompare(m_tableLetterSpacing + 10.0, m_letterSpacing + 10.0)) {
         m_tables.clear();
         m_tableRevision = rev;
         m_tablePx = m_px;
         m_tableWidth = m_columnWidth;
+        m_tableLetterSpacing = m_letterSpacing;
     }
     if (auto it = m_tables.constFind(start.blockNumber()); it != m_tables.constEnd()) return *it;
 
@@ -524,8 +558,8 @@ MarkdownHighlighter::TableGeometry MarkdownHighlighter::tableGeometry(const QTex
     while (g.align.size() < g.cols) g.align << int(Qt::AlignLeft);
     for (QStringList &r : rows)
         for (QString &c : r) c = md::plainInline(c);
-    const QFontMetricsF head(Theme::uiFont(m_px - 2, QFont::Medium));
-    const QFontMetricsF body(Theme::uiFont(m_px - 2));
+    const QFontMetricsF head(withSpacing(Theme::uiFont(std::max(11, m_px - 2), QFont::Medium)));
+    const QFontMetricsF body(withSpacing(Theme::uiFont(std::max(11, m_px - 2))));
     const qreal pad = 12;
     // Widths: natural when they fit; otherwise narrow columns keep theirs
     // and the wide ones share what is left, in proportion.
@@ -610,7 +644,7 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
         if (!free(s, e)) continue;
         taken.append({s, e});
         const int ticks = int(m.capturedLength(1));
-        QTextCharFormat c = fontFormat(Theme::mono(std::max(12, int(m_px * 0.85))));
+        QTextCharFormat c = fontFormat(m_inlineCodeFont);
         c.setForeground(k.ink);
         c.setBackground(k.codeBg.darker(Theme::dark() ? 80 : 104));
         setFormat(s + ticks, e - s - 2 * ticks, c);
