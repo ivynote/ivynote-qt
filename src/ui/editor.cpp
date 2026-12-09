@@ -47,6 +47,10 @@
 
 namespace {
 
+// Room left of the text column, inside the viewport: heading markers hang
+// there so revealing "## " never moves the heading's text.
+constexpr int kGutter = 40;
+
 enum PopupRole {
     RoleId = Qt::UserRole + 1,
     RoleIcon,
@@ -320,6 +324,9 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
         p.setColor(QPalette::Window, Theme::t().surface);
         p.setColor(QPalette::Text, Theme::t().ink);
         setPalette(p);
+        // The app style sheet pins the viewport's palette at polish time, so
+        // the parent's palette no longer reaches it on a theme switch.
+        viewport()->setPalette(p);
         restylePopup();
         viewport()->update();
     });
@@ -327,6 +334,7 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     p.setColor(QPalette::Base, Theme::t().surface);
     p.setColor(QPalette::Window, Theme::t().surface);
     setPalette(p);
+    viewport()->setPalette(p);
     setTypography(m_px, m_lineHeight, m_letterSpacing);
 }
 
@@ -373,13 +381,15 @@ void MarkdownEditor::updateLineHeightCache() {
     const qreal codeEm = std::clamp(m_lineHeight - 0.15, 1.15, 2.0);
     m_codeLhPct = proportionalPercent(codeEm, codePx, QFontMetricsF(codeFont).height());
 
-    static constexpr qreal kHeadingScale[6] = {1.55, 1.28, 1.12, 1.0, 1.0, 1.0};
-    const qreal headEm = std::clamp(m_lineHeight * 0.82, 1.15, 1.50);
+    const qreal headEm = std::clamp(m_lineHeight * 0.8, 1.2, 1.45);
     for (int i = 0; i < 6; ++i) {
-        const qreal headPx = m_px * kHeadingScale[i];
-        const QFont headFont = Theme::serif(headPx, QFont::DemiBold);
+        const qreal headPx = m_px * MarkdownHighlighter::headingScale(i + 1);
+        const QFont headFont = MarkdownHighlighter::headingFont(m_px, i + 1);
         m_headingLhPct[i] = proportionalPercent(headEm, headPx, QFontMetricsF(headFont).height());
     }
+    // A blank line between blocks is a paragraph gap, as in the preview.
+    const qreal bodyNatural = QFontMetricsF(bodyFont).height();
+    m_blankLhPct = bodyNatural > 0 ? std::clamp(int(std::round(100.0 * 0.7 * bodyPx / bodyNatural)), 30, 100) : 60;
 }
 
 QTextBlockFormat MarkdownEditor::blockFormatFor(const QTextBlock &b) const {
@@ -391,16 +401,20 @@ QTextBlockFormat MarkdownEditor::blockFormatFor(const QTextBlock &b) const {
     QTextBlockFormat f;
     int lh = m_bodyLhPct;
     qreal left = 0, right = 0, indent = 0, top = 0;
+    qreal bottom = 0;
     if (info && (info->kind == BlockInfo::Code || info->kind == BlockInfo::Fence)) {
         left = 16;
         right = 16;
         lh = m_codeLhPct;
     } else if (live && info && info->kind == BlockInfo::Heading && info->level >= 1 && info->level <= 6) {
         lh = m_headingLhPct[info->level - 1];
-        if (b.blockNumber() > 0) {
-            static constexpr qreal kTop[] = {6, 4, 2, 0, 0, 0};
-            top = kTop[info->level - 1];
-        }
+        // The same air the preview gives headings (MarkdownView::restyle).
+        static constexpr qreal kTop[] = {0.9, 0.8, 0.6, 0.45, 0.4, 0.4};
+        if (b.blockNumber() > 0) top = std::round(m_px * kTop[info->level - 1]);
+        bottom = std::round(m_px * 0.2);
+        indent = -info->outdent;
+    } else if (live && info && info->kind == BlockInfo::Blank && b.blockNumber() != m_composingBlock) {
+        lh = m_blankLhPct;
     } else if (info && info->hang > 0) {
         left = std::round(info->hang);
         indent = -left;
@@ -410,7 +424,7 @@ QTextBlockFormat MarkdownEditor::blockFormatFor(const QTextBlock &b) const {
     f.setRightMargin(right);
     f.setTextIndent(indent);
     f.setTopMargin(top);
-    f.setBottomMargin(0);
+    f.setBottomMargin(bottom);
     return f;
 }
 
@@ -501,6 +515,8 @@ void MarkdownEditor::applyLineHeight() {
     QTextFrameFormat ff = document()->rootFrame()->frameFormat();
     ff.setBottomMargin(std::max(120, int(viewport()->height() * 0.4)));
     ff.setTopMargin(6);
+    ff.setLeftMargin(kGutter + 2);
+    ff.setRightMargin(kGutter + 2);
     document()->rootFrame()->setFrameFormat(ff);
 }
 
@@ -578,7 +594,7 @@ void MarkdownEditor::setColumnWidth(int maxWidth) {
     const int before = m_hl->property("cw").toInt();
     m_maxColumn = clamped;
     updateMargins();
-    const int cw = std::min(m_maxColumn, width() - 2 * std::max(24, (width() - m_maxColumn) / 2));
+    const int cw = std::min(m_maxColumn, width() - 2 * sideMargin());
     if (cw != before && cw > 0) {
         m_hl->setProperty("cw", cw);
         m_hl->rehighlight();
@@ -587,18 +603,32 @@ void MarkdownEditor::setColumnWidth(int maxWidth) {
     if (m_popup->isVisible()) positionInlinePopup();
 }
 
+int MarkdownEditor::sideMargin() const {
+    // From the widget's edge to the text column (gutter included).
+    return std::max(kGutter + 20, (width() - m_maxColumn) / 2);
+}
+
 void MarkdownEditor::updateMargins() {
     const int w = width();
-    const int side = std::max(24, (w - m_maxColumn) / 2);
-    setViewportMargins(side, 0, side, 0);
+    const int side = sideMargin();
+    const QMargins want(side - kGutter, 0, side - kGutter, 0);
+    if (viewportMargins() != want) {
+        setViewportMargins(want);
+        // QTextEdit fits lines to the viewport only in its own resize event:
+        // without this, lines laid out before the margins changed run past
+        // the right edge of the text column.
+        QResizeEvent relayout(size(), QSize(-1, -1));
+        QTextEdit::resizeEvent(&relayout);
+    }
     m_hl->setColumnWidth(std::min(m_maxColumn, w - 2 * side));
     m_hl->setViewportHeight(height());
     emit columnChanged();
 }
 
 QRect MarkdownEditor::textColumn() const {
-    const int side = viewportMargins().left();
-    // documentMargin matches the 2 px a frameless line edit keeps before its text.
+    const int side = viewportMargins().left() + kGutter;
+    // The root frame's 2 px beyond the gutter match the 2 px a frameless
+    // line edit keeps before its text.
     return {side, 0, std::max(0, width() - 2 * side), height()};
 }
 
@@ -606,7 +636,7 @@ void MarkdownEditor::resizeEvent(QResizeEvent *e) {
     QTextEdit::resizeEvent(e);
     const int before = m_hl->property("cw").toInt();
     updateMargins();
-    const int cw = std::min(m_maxColumn, width() - 2 * std::max(24, (width() - m_maxColumn) / 2));
+    const int cw = std::min(m_maxColumn, width() - 2 * sideMargin());
     if (cw != before) {
         // Image sizes depend on the column width.
         m_hl->setProperty("cw", cw);
@@ -792,7 +822,7 @@ void MarkdownEditor::setActiveLines(int first, int last) {
         for (int i = std::max(0, a); a >= 0 && i <= b; ++i) {
             const QTextBlock blk = document()->findBlockByNumber(i);
             const auto *info = static_cast<BlockInfo *>(blk.userData());
-            if ((info && info->kind != BlockInfo::Text) || syntax.match(blk.text()).hasMatch()) return true;
+            if ((info && info->kind != BlockInfo::Text && info->kind != BlockInfo::Blank) || syntax.match(blk.text()).hasMatch()) return true;
         }
         return false;
     };
@@ -827,14 +857,35 @@ QRectF MarkdownEditor::charRect(const QTextBlock &block, int pos) const {
     return QRectF(br.left() + x, br.top() + line.y(), std::max(1.0, x2 - x), line.height()).translated(off);
 }
 
+QList<QRectF> MarkdownEditor::spanRects(const QTextBlock &block, int start, int end, const QFont &font, qreal padY) const {
+    // One rectangle per visual line the span covers, in document
+    // coordinates, sized to `font` around the line's baseline.
+    QList<QRectF> out;
+    const QTextLayout *tl = block.layout();
+    if (!tl || end <= start) return out;
+    const QRectF br = document()->documentLayout()->blockBoundingRect(block);
+    const QFontMetricsF fm(font);
+    for (int i = 0; i < tl->lineCount(); ++i) {
+        const QTextLine line = tl->lineAt(i);
+        const int ls = line.textStart(), le = ls + line.textLength();
+        const int a = std::max(start, ls), z = std::min(end, le);
+        if (z <= a) continue;
+        const qreal x1 = line.cursorToX(a), x2 = line.cursorToX(z);
+        const qreal baseline = br.top() + line.y() + line.ascent();
+        out << QRectF(br.left() + std::min(x1, x2), baseline - fm.ascent() - padY, std::abs(x2 - x1), fm.ascent() + fm.descent() + 2 * padY);
+    }
+    return out;
+}
+
 void MarkdownEditor::paintEvent(QPaintEvent *e) {
     const Tokens &k = Theme::t();
     const bool live = m_hl->mode() == MarkdownHighlighter::Live;
     QAbstractTextDocumentLayout *layout = document()->documentLayout();
     const QPointF off(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
     const QRectF visible = QRectF(viewport()->rect()).translated(-off);
-    const qreal colLeft = document()->documentMargin() - 4;
-    const qreal colRight = viewport()->width() - document()->documentMargin() + 4;
+    const QTextFrameFormat frame = document()->rootFrame()->frameFormat();
+    const qreal colLeft = frame.leftMargin() - 4;
+    const qreal colRight = viewport()->width() - frame.rightMargin() + 4;
 
     // First and last visible blocks.
     QTextBlock first = cursorForPosition(QPoint(0, 0)).block();
@@ -847,16 +898,30 @@ void MarkdownEditor::paintEvent(QPaintEvent *e) {
         QRectF run;
         auto flush = [&] {
             if (run.isNull()) return;
-            // A soft panel with a hairline edge.
-            p.setPen(QPen(Theme::dark() ? QColor(255, 255, 255, 14) : QColor(16, 24, 32, 12), 1));
-            p.setBrush(k.codeBg.darker(Theme::dark() ? 70 : 102));
-            p.drawRoundedRect(run.adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+            // The same panel the preview draws under code.
+            p.setPen(Qt::NoPen);
+            p.setBrush(k.codeBg);
+            p.drawRoundedRect(run, 6, 6);
             run = QRectF();
         };
+        const QFont codeFont = Theme::mono(std::max(11, MarkdownHighlighter::codePx(m_px)));
         for (QTextBlock b = first; b.isValid(); b = b.next()) {
             const QRectF r = layout->blockBoundingRect(b);
             if (r.top() > visible.bottom()) break;
             const auto *info = static_cast<BlockInfo *>(b.userData());
+            if (live && info) {
+                // Inline code sits on a pill and ==marks== on a soft
+                // highlight; drawn here so the text stays on top.
+                p.setPen(Qt::NoPen);
+                p.setBrush(k.codeInline);
+                for (const BlockInfo::Span &sp : info->codeSpans) {
+                    const QFont f = sp.px == codeFont.pixelSize() ? codeFont : Theme::mono(sp.px);
+                    for (const QRectF &pill : spanRects(b, sp.start, sp.end, f, 2.5)) p.drawRoundedRect(pill.translated(off), 4, 4);
+                }
+                p.setBrush(k.mark);
+                for (const BlockInfo::Span &sp : info->markSpans)
+                    for (const QRectF &pill : spanRects(b, sp.start, sp.end, Theme::uiFont(sp.px), 1)) p.drawRoundedRect(pill.translated(off), 3, 3);
+            }
             const bool code = info && (info->kind == BlockInfo::Code || info->kind == BlockInfo::Fence);
             if (code) {
                 // To the next line's top: line leading is outside the block rect.
@@ -920,28 +985,41 @@ void MarkdownEditor::paintRendered(QTextBlock first) {
                                   : r.top() + last.y() + last.ascent() + last.descent() + 4;
             }
             p.setPen(Qt::NoPen);
-            p.setBrush(Theme::alpha(k.ivy, 0.4));
-            p.drawRect(QRectF(r.left() + 1, top, 2.5, bottom - top));
+            p.setBrush(k.quoteBar);
+            p.drawRect(QRectF(r.left() + 1, top, 3, bottom - top));
         }
         if (info->active) continue;
         if (info->kind == BlockInfo::Rule) {
             p.setPen(QPen(k.line, 1));
             p.drawLine(QPointF(r.left(), r.center().y()), QPointF(r.right() - 4, r.center().y()));
         }
-        for (int pos : info->bullets) {
-            const QRectF cr = charRect(b, pos);
-            p.setPen(Qt::NoPen);
-            p.setBrush(k.ink2);
-            p.drawEllipse(QPointF(cr.left() + 4, cr.center().y() + 1), 2.6, 2.6);
+        for (qsizetype i = 0; i < info->bullets.size(); ++i) {
+            // Disc, circle, square by depth, as the preview marks them.
+            const QRectF cr = charRect(b, info->bullets[i]);
+            const QPointF c(cr.left() + 4, cr.center().y() + 1);
+            const int depth = info->bulletDepth.value(i) % 3;
+            if (depth == 1) {
+                p.setPen(QPen(k.muted, 1.2));
+                p.setBrush(Qt::NoBrush);
+                p.drawEllipse(c, 2.6, 2.6);
+            } else if (depth == 2) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(k.muted);
+                p.drawRect(QRectF(c.x() - 2.3, c.y() - 2.3, 4.6, 4.6));
+            } else {
+                p.setPen(Qt::NoPen);
+                p.setBrush(k.muted);
+                p.drawEllipse(c, 2.8, 2.8);
+            }
         }
         for (qsizetype t = 0; t < info->tasks.size(); ++t) {
             const bool done = info->tasks[t].second;
             const QRectF cr = charRect(b, info->taskBoxes.value(t, info->tasks[t].first));
             const qreal s = std::min<qreal>(16, m_px);
             const QRectF box(cr.left() + 1, cr.center().y() - s / 2 + 1, s, s);
-            p.setPen(done ? Qt::NoPen : QPen(k.faint, 1.4));
+            p.setPen(done ? Qt::NoPen : QPen(k.muted, 1.3));
             p.setBrush(done ? k.ivy : Qt::transparent);
-            p.drawRoundedRect(box, 3, 3);
+            p.drawRoundedRect(done ? box : box.adjusted(0.65, 0.65, -0.65, -0.65), 4, 4);
             if (done) {
                 QPainterPath tick;
                 tick.moveTo(box.left() + s * 0.26, box.top() + s * 0.52);
@@ -1031,7 +1109,7 @@ bool MarkdownEditor::editTableCell(int row, int column) {
     m_cellSaveStarted = false;
     m_cellSaveRevision = -1;
     m_cellEdit->setText(table.rows[row][column]);
-    QFont cellFont = Theme::uiFont(std::max(11, m_px - 2));
+    QFont cellFont = Theme::uiFont(MarkdownHighlighter::tablePx(m_px));
     if (!qFuzzyIsNull(m_letterSpacing)) cellFont.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
     m_cellEdit->setFont(cellFont);
     setActiveLines(-1, -1);
@@ -1188,25 +1266,46 @@ void MarkdownEditor::paintTableRow(QPainter &p, const QTextBlock &block, const Q
     const Tokens &k = Theme::t();
     const auto *info = static_cast<BlockInfo *>(block.userData());
     const MarkdownHighlighter::TableGeometry g = m_hl->tableGeometry(block);
-    if (g.cols == 0 || g.x.size() < 2 || info->tableRow == 1) return;
+    if (g.cols == 0 || g.x.size() < 2) return;
     p.save();
     p.setRenderHint(QPainter::Antialiasing, false);
     const qreal left = std::round(r.left());
     const qreal top = std::round(r.top());
     const qreal bottom = std::round(r.bottom());
     const qreal right = left + g.x.last();
-    // As on the web: rules between rows, a quiet header, no grid; long
+    if (info->tableRow == 1) {
+        // The delimiter row is a sliver under the header: keep the columns.
+        p.setPen(QPen(k.tableLine, 1));
+        for (qreal x : g.x) p.drawLine(QPointF(left + x, top), QPointF(left + x, bottom));
+        p.restore();
+        return;
+    }
+    // A light grid with a tinted header, the same the preview draws; long
     // cells wrap and the row grows.
-    p.setPen(QPen(Theme::dark() ? k.line.lighter(125) : k.line, 1));
+    const bool head = info->tableRow == 0;
+    if (head) p.fillRect(QRectF(left, top, right - left, bottom - top), k.tableHead);
+    p.setPen(QPen(k.tableLine, 1));
+    if (head) p.drawLine(QPointF(left, top), QPointF(right, top));
     p.drawLine(QPointF(left, bottom), QPointF(right, bottom));
+    for (qreal x : g.x) {
+        const qreal vx = std::min(left + x, right);
+        p.drawLine(QPointF(vx, top), QPointF(vx, bottom));
+    }
     const QStringList cells = md::tableCells(block.text());
-    QFont cellFont = Theme::uiFont(std::max(11, m_px - 2), info->tableRow == 0 ? QFont::Medium : QFont::Normal);
-    if (!qFuzzyIsNull(m_letterSpacing)) cellFont.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
-    p.setFont(cellFont);
-    p.setPen(info->tableRow == 0 ? k.muted : k.ink);
+    p.setRenderHint(QPainter::Antialiasing, true);
     for (int c = 0; c < g.cols && c < cells.size(); ++c) {
+        // The cell's inline Markdown, laid out as the preview shows it.
+        QTextDocument *doc = MarkdownHighlighter::tableCellDocument(cells[c], MarkdownHighlighter::tablePx(m_px), head, m_letterSpacing);
         const QRectF cell(left + g.x[c] + 12, top + 8, g.x[c + 1] - g.x[c] - 24, bottom - top - 8);
-        p.drawText(cell, Qt::AlignTop | Qt::TextWordWrap | g.align.value(c, Qt::AlignLeft), md::plainInline(cells[c]));
+        doc->setTextWidth(std::max<qreal>(1, cell.width()));
+        QTextOption option = doc->defaultTextOption();
+        const bool aligned = option.alignment() == Qt::Alignment(g.align.value(c, Qt::AlignLeft));
+        option.setAlignment(Qt::Alignment(g.align.value(c, Qt::AlignLeft)));
+        if (!aligned) doc->setDefaultTextOption(option);
+        p.save();
+        p.translate(cell.topLeft());
+        doc->drawContents(&p, QRectF(0, 0, cell.width(), cell.height() + 8));
+        p.restore();
     }
     p.restore();
 }
@@ -1854,6 +1953,18 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *e) {
 
 void MarkdownEditor::inputMethodEvent(QInputMethodEvent *e) {
     QTextEdit::inputMethodEvent(e);
+    // A blank line is drawn short; while an input method composes on it,
+    // give it a full line so the preedit text has room.
+    const QTextBlock here = textCursor().block();
+    const int composing = e->preeditString().isEmpty() ? -1 : here.blockNumber();
+    if (composing != m_composingBlock) {
+        const int before = m_composingBlock;
+        m_composingBlock = composing;
+        QList<int> blocks;
+        if (before >= 0) blocks << before;
+        if (composing >= 0) blocks << composing;
+        relayout(blocks, false);
+    }
     if (!e->commitString().isEmpty()) {
         updateCompletion();
         updateInlinePopup();

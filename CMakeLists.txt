@@ -54,6 +54,7 @@ add_library(ivycore STATIC
     src/core/diff.cpp
     src/core/insertitems.cpp
     src/core/agenda.cpp
+    src/core/codesyntax.cpp
     src/storage/crypto.cpp
     src/storage/secrets.cpp
     src/storage/localstore.cpp

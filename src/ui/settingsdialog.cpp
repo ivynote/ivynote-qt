@@ -764,7 +764,7 @@ QWidget *SettingsDialog::aboutTab() {
     col->setSpacing(10);
     col->addWidget(new LeafWidget(56, 1.0, w), 0, Qt::AlignHCenter);
     auto *name = new QLabel(T("常青笔记"), w);
-    name->setFont(Theme::serif(24));
+    name->setFont(Theme::uiFont(24, QFont::Bold));
     name->setAlignment(Qt::AlignHCenter);
     col->addWidget(name);
     auto *tag = mutedLabel(T("本地优先的 Markdown 笔记") + QStringLiteral(" · ") + QStringLiteral("Qt " QT_VERSION_STR " · v" IVY_VERSION), w, 12.5);

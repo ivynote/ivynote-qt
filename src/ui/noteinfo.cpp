@@ -218,7 +218,7 @@ NoteInfoDialog::NoteInfoDialog(Session *session, const QString &noteId, QWidget 
 
     // Title.
     auto *title = new QLabel(page);
-    title->setFont(Theme::serif(20));
+    title->setFont(Theme::uiFont(20, QFont::Bold));
     title->setText(title->fontMetrics().elidedText(note.title.trimmed().isEmpty() ? T("无标题") : note.title, Qt::ElideRight, 420));
     col->addWidget(title);
 

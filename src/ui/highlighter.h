@@ -13,6 +13,7 @@
 #include <QSize>
 #include <QSyntaxHighlighter>
 #include <QTextBlockUserData>
+#include <algorithm>
 #include <functional>
 
 struct LinkSpan {
@@ -31,7 +32,7 @@ struct TaskMarkerSpan {
 
 class BlockInfo : public QTextBlockUserData {
 public:
-    enum Kind { Text, Fence, Code, Heading, Quote, Rule, Image, ImageParagraph, ReferenceDefinition, Table };
+    enum Kind { Text, Fence, Code, Heading, Quote, Rule, Image, ImageParagraph, ReferenceDefinition, Table, Blank };
     Kind kind = Text;
     int level = 0;
     int tableRow = -1; // 0 header, 1 delimiter, 2… body
@@ -39,7 +40,19 @@ public:
     QList<QPair<int, bool>> tasks; // position of '[' and whether done
     QList<int> taskBoxes;          // where each task's checkbox is drawn
     QList<int> bullets;            // position of the list marker
+    QList<int> bulletDepth;        // nesting level of each bullet (0 = top)
+    int listIndent = -1;           // list items: leading whitespace, in columns
+    int listDepth = 0;             // list items: nesting level
     qreal hang = 0;                // hanging indent of wrapped lines (lists, quotes)
+    qreal outdent = 0;             // heading markers hang left of the text by this much
+    struct Span {
+        int start = 0, end = 0; // [start, end) including the marks
+        int px = 0;             // the span's font size
+    };
+    QList<Span> codeSpans;          // inline code, drawn on a pill
+    QList<Span> markSpans;          // ==highlight==
+    QString lang;                  // fenced code: the block's language
+    bool fenceOpen = false;        // fence line that opens a block
     QList<LinkSpan> links;
     QList<TaskMarkerSpan> taskMarkers;
     QString imageId;
@@ -61,6 +74,14 @@ public:
     void setTypography(int px, qreal letterSpacing, qreal bodyLineFactor, qreal codeLineFactor);
     int fontSize() const { return m_px; }
     qreal letterSpacing() const { return m_letterSpacing; }
+    // Typography shared with the preview: heading sizes relative to the body.
+    static qreal headingScale(int level);
+    static QFont headingFont(qreal bodyPx, int level);
+    static int tablePx(int bodyPx) { return std::max(11, bodyPx - 1); }
+    // A table cell's inline Markdown, laid out (bold, code, links…). Cached;
+    // the pointer is valid until the next call.
+    static QTextDocument *tableCellDocument(const QString &cell, int px, bool header, qreal letterSpacing);
+    static int codePx(int bodyPx) { return std::max(12, qRound(bodyPx * 0.88)); }
     // Which blocks show their source (the cursor's lines).
     void setActive(int first, int last);
     int activeFirst() const { return m_first; }
@@ -113,7 +134,7 @@ private:
     QFont m_monoLiveFont;
     QFont m_monoSourceFont;
     QFont m_inlineCodeFont;
-    QFont m_quoteFont;
+    QFont m_headingMarkFont;
     QFont m_headingFonts[6];
     int m_first = -1, m_last = -1;
     int m_columnWidth = 720;

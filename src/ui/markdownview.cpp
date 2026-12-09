@@ -1,5 +1,6 @@
 #include "ui/markdownview.h"
 
+#include "ui/highlighter.h"
 #include "ui/remoteimages.h"
 #include "ui/theme.h"
 #include "core/i18n.h"
@@ -110,11 +111,13 @@ void MarkdownView::setColumnWidth(int maxWidth) {
 }
 
 void MarkdownView::updateMargins() {
-    if (m_maxColumn > 0) {
-        const int side = std::max(24, (width() - m_maxColumn) / 2);
-        setViewportMargins(side, 0, side, 0);
-    } else {
-        setViewportMargins(0, 0, 0, 0);
+    const int side = m_maxColumn > 0 ? std::max(24, (width() - m_maxColumn) / 2) : 0;
+    const QMargins want(side, 0, side, 0);
+    if (viewportMargins() != want) {
+        setViewportMargins(want);
+        // QTextEdit fits lines to the viewport only in its own resize event.
+        QResizeEvent relayout(size(), QSize(-1, -1));
+        QTextBrowser::resizeEvent(&relayout);
     }
     emit columnChanged();
 }
@@ -129,43 +132,65 @@ QRect MarkdownView::textColumn() const {
 }
 
 void MarkdownView::restyle() {
-    // Sizes and spacing calibrated to the web client's .prose-ivy (app.css).
+    // The same typography the live editor uses (MarkdownHighlighter and
+    // MarkdownEditor::blockFormatFor): sizes, gaps, colors and markers, so a
+    // note reads the same rendered here or in the editor.
     const Tokens &k = Theme::t();
     const qreal px = m_px;
     QFont baseFont = Theme::uiFont(m_px);
     if (!qFuzzyIsNull(m_letterSpacing)) baseFont.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
     document()->setDefaultFont(baseFont);
     setFont(baseFont);
-    const QString serif = Theme::serif(m_px).families().value(0, QStringLiteral("serif"));
-    const QString mono = Theme::mono(std::max(12, qRound(px * 0.85))).families().value(0, QStringLiteral("monospace"));
+    const QString mono = Theme::mono(MarkdownHighlighter::codePx(m_px)).families().value(0, QStringLiteral("monospace"));
     auto c = [](const QColor &x) { return x.name(QColor::HexArgb); };
-    QString css = QStringLiteral(
-        "body{color:%1;font-size:%17px;}"
-        "p{margin-top:10px;margin-bottom:10px;}"
-        "h1,h2,h3{font-family:'%2';font-weight:600;color:%1;}"
-        "h1{font-size:%3px;margin-top:26px;margin-bottom:8px;}"
-        "h2{font-size:%4px;margin-top:22px;margin-bottom:6px;}"
-        "h3{font-size:%5px;margin-top:18px;margin-bottom:6px;}"
-        "h4,h5,h6{font-size:%6px;font-weight:600;margin-top:14px;margin-bottom:4px;}"
-        "ul,ol{margin-top:10px;margin-bottom:10px;}"
-        "li{margin-top:3px;margin-bottom:3px;}"
-        "a{color:%7;text-decoration:none;} a.missing{color:%8;}"
-        "code{font-family:'%9';font-size:%10px;background-color:%11;}"
-        "pre{font-family:'%9';font-size:%10px;margin:0px;}"
-        "table.c{margin-top:14px;margin-bottom:14px;} td.c{background-color:%11;padding:12px 16px;}"
-        "table.q{margin-top:14px;margin-bottom:14px;} td.qb{background-color:%12;} td.qt{padding-left:16px;color:%13;font-family:'%2';}"
-        "table.t{margin-top:8px;margin-bottom:8px;} td.tb{padding-top:2px;padding-bottom:2px;}"
-        "td.tm{padding-top:2px;padding-bottom:2px;color:%14;}"
-        "td.ti{padding-top:2px;padding-bottom:2px;} td.td{padding-top:2px;padding-bottom:2px;color:%8;text-decoration:line-through;}"
-        "table.g{margin-top:14px;margin-bottom:14px;font-size:%17px;border-collapse:collapse;}"
-        "td.g,th.g{padding:7px 10px;border-bottom:1px solid %15;}"
-        "th.g{color:%8;font-weight:500;}"
-        "table.hr{margin-top:18px;margin-bottom:18px;} td.hr{border-bottom:1px solid %15;font-size:1px;}"
-        ".mark{background-color:%16;} .file{color:%7;}");
-    css = css.arg(k.ink.name(), serif, QString::number(qRound(px * 1.55)), QString::number(qRound(px * 1.28)), QString::number(qRound(px * 1.12)),
-                  QString::number(px), k.ivy.name(), k.muted.name(), mono)
-              .arg(QString::number(std::max(12, qRound(px * 0.85))), k.codeBg.name(), c(Theme::alpha(k.ivy, 0.35)), k.ink2.name(), k.faint.name(),
-                   k.line.name(), c(Theme::alpha(k.warn, 0.22)), QString::number(m_px));
+    auto n = [](qreal v) { return QString::number(qRound(v)); };
+    const qreal gap = px * 0.7; // a blank line in the editor
+    static constexpr qreal kTop[] = {0.9, 0.8, 0.6, 0.45, 0.4, 0.4};
+    QString css = QStringLiteral("body{color:%1;font-size:%2px;}").arg(k.ink.name(), n(px));
+    css += QStringLiteral("p{margin-top:0px;margin-bottom:%1px;}").arg(n(gap));
+    for (int level = 1; level <= 6; ++level) {
+        const QFont hf = MarkdownHighlighter::headingFont(px, level);
+        css += QStringLiteral("h%1{font-size:%2px;font-weight:%3;color:%4;margin-top:%5px;margin-bottom:%6px;}")
+                   .arg(level)
+                   .arg(n(px * MarkdownHighlighter::headingScale(level)))
+                   .arg(hf.weight() >= QFont::Bold ? 700 : 600)
+                   .arg(level >= 6 ? k.ink2.name() : k.ink.name())
+                   .arg(n(gap + px * kTop[level - 1]))
+                   .arg(n(px * 0.5 + gap));
+    }
+    css += QStringLiteral(
+               "a{color:%1;text-decoration:none;} a.missing{color:%2;}"
+               "code{font-family:'%3';font-size:%4px;background-color:%5;}"
+               "pre{font-family:'%3';font-size:%4px;margin:0px;color:%6;}"
+               "s{color:%2;}"
+               ".mark{background-color:%7;} .file{color:%1;}")
+               .arg(k.ivy.name(), k.muted.name(), mono, n(MarkdownHighlighter::codePx(m_px)), c(k.codeInline), k.ink.name(), c(k.mark));
+    // Code: the panel and the editor's syntax colors.
+    css += QStringLiteral(
+               "table.c{margin-top:2px;margin-bottom:%1px;} td.c{background-color:%2;padding:%3px 16px;}"
+               "td.c code{background-color:transparent;}"
+               ".sx-k{color:%4;} .sx-t{color:%5;} .sx-s{color:%6;} .sx-n{color:%7;} .sx-c{color:%8;font-style:italic;} .sx-f{color:%9;}")
+               .arg(n(gap), k.codeBg.name(), n(px * 0.6), k.synKeyword.name(), k.synType.name(), k.synString.name(), k.synNumber.name(),
+                    k.synComment.name(), k.synFunction.name());
+    // Quotes: the bar and an 18 px indent, body font.
+    css += QStringLiteral("table.q{margin-top:0px;margin-bottom:%1px;} td.qb{background-color:%2;} td.qt{padding-left:15px;color:%3;}"
+                          "td.qt p{margin-bottom:0px;}")
+               .arg(n(gap), c(k.quoteBar), k.ink2.name());
+    // Lists: markers in a narrow column, items one line apart.
+    css += QStringLiteral(
+               "table.t{margin-top:0px;margin-bottom:%1px;} table.tn{margin-top:0px;margin-bottom:0px;}"
+               "td.tb{padding:0px;} td.tm{padding:0px;color:%2;} td.tu{padding:0px;color:%2;}"
+               "td.ti{padding:0px;} td.td{padding:0px;color:%2;text-decoration:line-through;}"
+               "td.ti p, td.td p{margin-bottom:0px;}")
+               .arg(n(gap), k.muted.name());
+    // Tables: a light grid with a tinted header, as the editor paints it.
+    css += QStringLiteral(
+               "table.g{margin-top:0px;margin-bottom:%1px;font-size:%2px;border-collapse:collapse;border-color:%3;border-style:solid;}"
+               "td.g,th.g{padding:6px 12px;border:1px solid %3;}"
+               "th.g{color:%4;font-weight:600;background-color:%5;}"
+               "table.hr{margin-top:%6px;margin-bottom:%6px;} td.hr{border-bottom:1px solid %7;font-size:1px;}")
+               .arg(n(gap), n(MarkdownHighlighter::tablePx(m_px)), k.tableLine.name(), k.ink.name(), k.tableHead.name(), n(px * 0.6),
+                    k.line.name());
     css += QStringLiteral(
         ".task-due{font-size:%1px;color:%2;background-color:%3;text-decoration:none;}"
         ".task-due-today{font-size:%1px;color:%4;background-color:%5;text-decoration:none;}"
@@ -179,6 +204,7 @@ void MarkdownView::restyle() {
     p.setColor(QPalette::Base, k.surface);
     p.setColor(QPalette::Text, k.ink);
     setPalette(p);
+    viewport()->setPalette(p); // pinned by the app style sheet otherwise
     if (m_hasMarkdown) setMarkdown(m_markdown, m_options, m_title);
 }
 
@@ -239,12 +265,31 @@ void MarkdownView::setMarkdown(const QString &markdown, RenderOptions opts, cons
         lsFmt.setFontLetterSpacingType(QFont::AbsoluteSpacing);
         lsFmt.setFontLetterSpacing(m_letterSpacing);
     }
-    const qreal headEm = std::clamp(m_lineHeight * 0.82, 1.15, 1.50);
+    const QString mono = Theme::mono(MarkdownHighlighter::codePx(m_px)).families().value(0);
+    const qreal headEm = std::clamp(m_lineHeight * 0.8, 1.2, 1.45);
     const qreal codeEm = std::clamp(m_lineHeight - 0.15, 1.15, 2.0);
     for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
         QTextBlockFormat bf;
         const QTextBlockFormat now = b.blockFormat();
         bool image = false;
+        if (now.headingLevel() > 0) {
+            // Qt adds its own relative size to <h4>–<h6> on top of the CSS;
+            // give headings the editor's exact sizes, code in them included.
+            const int hpx = qRound(m_px * MarkdownHighlighter::headingScale(now.headingLevel()));
+            QList<std::pair<int, int>> ranges;
+            for (auto it = b.begin(); !it.atEnd(); ++it) ranges.append({it.fragment().position(), it.fragment().length()});
+            for (const auto &[pos, len] : ranges) {
+                cur.setPosition(pos + 1);
+                QTextCharFormat cf = cur.charFormat();
+                if (cf.isImageFormat()) continue;
+                const bool code = cf.fontFixedPitch() || cf.fontFamilies().toStringList().contains(mono);
+                cf.clearProperty(QTextFormat::FontSizeAdjustment);
+                cf.setProperty(QTextFormat::FontPixelSize, code ? MarkdownHighlighter::codePx(hpx) : hpx);
+                cur.setPosition(pos);
+                cur.setPosition(pos + len, QTextCursor::KeepAnchor);
+                cur.setCharFormat(cf);
+            }
+        }
         QFont font = b.charFormat().font().resolve(base);
         if (b.begin() != b.end()) font = b.begin().fragment().charFormat().font().resolve(base);
         for (auto it = b.begin(); !it.atEnd(); ++it) {
