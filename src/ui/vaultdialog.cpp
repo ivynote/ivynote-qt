@@ -39,7 +39,7 @@ namespace {
 
 QLabel *title(const QString &text, QWidget *parent) {
     auto *l = new QLabel(text, parent);
-    l->setFont(Theme::serif(22));
+    l->setFont(Theme::uiFont(22, QFont::Bold));
     l->setAlignment(Qt::AlignHCenter);
     return l;
 }

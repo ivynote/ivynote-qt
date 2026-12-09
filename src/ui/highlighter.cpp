@@ -1,11 +1,13 @@
 #include "ui/highlighter.h"
 
+#include "core/codesyntax.h"
 #include "core/markdown.h"
 #include "core/tasks.h"
 #include "ui/remoteimages.h"
 #include "ui/theme.h"
 #include "ui/render.h"
 #include "core/i18n.h"
+#include <QCache>
 #include <QPainter>
 
 #include <QDate>
@@ -84,19 +86,57 @@ protected:
 };
 } // namespace
 
+QTextDocument *MarkdownHighlighter::tableCellDocument(const QString &cell, int px, bool header, qreal letterSpacing) {
+    static QCache<QString, QTextDocument> cache(4000);
+    const QString key = QStringLiteral("%1|%2|%3|%4|").arg(Theme::dark()).arg(px).arg(header).arg(letterSpacing) + cell;
+    if (QTextDocument *doc = cache.object(key)) return doc;
+    const Tokens &k = Theme::t();
+    auto *doc = new QTextDocument;
+    doc->setDocumentMargin(0);
+    doc->setUndoRedoEnabled(false);
+    QFont f = Theme::uiFont(px, header ? QFont::DemiBold : QFont::Normal);
+    if (!qFuzzyIsNull(letterSpacing)) f.setLetterSpacing(QFont::AbsoluteSpacing, letterSpacing);
+    doc->setDefaultFont(f);
+    doc->setDefaultStyleSheet(QStringLiteral("body{color:%1;} p{margin:0px;} a{color:%2;text-decoration:none;} s{color:%3;}"
+                                             "code{font-family:'%4';font-size:%5px;background-color:%6;} .mark{background-color:%7;}")
+                                  .arg(k.ink.name(), k.ivy.name(), k.muted.name(), Theme::mono(px).families().value(0),
+                                       QString::number(codePx(px)), k.codeInline.name(QColor::HexArgb), k.mark.name(QColor::HexArgb)));
+    // Cells hold inline Markdown only: anything md4c reads as a block (a
+    // leading "1." or "#") stays plain text.
+    QString html = renderMarkdown(cell);
+    const QString trimmed = html.trimmed();
+    if (!trimmed.startsWith(QLatin1String("<p>")) || trimmed.count(QLatin1String("<p>")) != 1) html = cell.toHtmlEscaped();
+    html.replace(QLatin1String("<del>"), QLatin1String("<s>")).replace(QLatin1String("</del>"), QLatin1String("</s>"));
+    doc->setHtml(html);
+    QTextOption option = doc->defaultTextOption();
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    doc->setDefaultTextOption(option);
+    cache.insert(key, doc);
+    return doc;
+}
+
 QFont MarkdownHighlighter::withSpacing(QFont f) const {
     if (!qFuzzyIsNull(m_letterSpacing)) f.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
     return f;
 }
 
+qreal MarkdownHighlighter::headingScale(int level) {
+    static constexpr qreal kScale[6] = {1.75, 1.42, 1.2, 1.06, 1.0, 0.94};
+    return kScale[std::clamp(level, 1, 6) - 1];
+}
+
+QFont MarkdownHighlighter::headingFont(qreal bodyPx, int level) {
+    // Headings share the body's family: one voice, sized and weighted.
+    return Theme::uiFont(bodyPx * headingScale(level), QFont::Bold);
+}
+
 void MarkdownHighlighter::rebuildFonts() {
-    m_monoLiveFont = withSpacing(Theme::mono(std::max(12, qRound(m_px * 0.85))));
+    m_monoLiveFont = withSpacing(Theme::mono(codePx(m_px)));
     m_monoSourceFont = withSpacing(Theme::mono(std::max(12, m_px - 2)));
-    m_inlineCodeFont = withSpacing(Theme::mono(std::max(11, qRound(m_px * 0.85))));
-    m_quoteFont = withSpacing(Theme::serif(m_px, QFont::Normal));
-    static constexpr qreal kHeadingScale[6] = {1.55, 1.28, 1.12, 1.0, 1.0, 1.0};
+    m_inlineCodeFont = withSpacing(Theme::mono(std::max(11, codePx(m_px))));
+    m_headingMarkFont = Theme::mono(std::max(11, m_px - 3));
     for (int i = 0; i < 6; ++i) {
-        QFont f = m_mode == Live ? Theme::serif(m_px * kHeadingScale[i], QFont::DemiBold) : Theme::mono(std::max(12, m_px - 2));
+        QFont f = m_mode == Live ? headingFont(m_px, i + 1) : Theme::mono(std::max(12, m_px - 2));
         if (m_mode != Live) f.setBold(true);
         m_headingFonts[i] = withSpacing(f);
     }
@@ -228,13 +268,18 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         int kind;
         int level;
         qreal hang;
+        qreal outdent;
         BlockInfo *info = nullptr;
         ~Watch() {
-            if (info && (int(info->kind) != kind || info->level != level || info->hang != hang)) h->m_changed.insert(num);
+            if (info && (int(info->kind) != kind || info->level != level || info->hang != hang || info->outdent != outdent))
+                h->m_changed.insert(num);
         }
     };
     const auto *old = static_cast<BlockInfo *>(currentBlockUserData());
-    Watch watch{this, num, old ? int(old->kind) : int(BlockInfo::Text), old ? old->level : 0, old ? old->hang : 0.0};
+    Watch watch{this, num, old ? int(old->kind) : int(BlockInfo::Text), old ? old->level : 0, old ? old->hang : 0.0,
+                old ? old->outdent : 0.0};
+    const bool oldFence = old && old->kind == BlockInfo::Fence;
+    const QString oldLang = old ? old->lang : QString();
     auto *info = new BlockInfo;
     info->active = active;
     setCurrentBlockUserData(info);
@@ -246,9 +291,27 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
 
     // Fenced code.
     int fence = prev >= 6 ? prev : 0;
+    const bool opening = fence == 0;
+    const QTextBlock prevBlock = currentBlock().previous();
+    const auto *prevInfo = prevBlock.isValid() ? static_cast<BlockInfo *>(prevBlock.userData()) : nullptr;
     if (md::advanceFence(text, fence)) {
         setCurrentBlockState(fence);
         info->kind = BlockInfo::Fence;
+        info->fenceOpen = opening;
+        if (opening) {
+            info->lang = code::fenceLanguage(text);
+            // The language colors every line of the block: when it changes,
+            // the lines below must be colored again even if no state did.
+            if (oldFence && oldLang != info->lang) {
+                QMetaObject::invokeMethod(this, [this, n = num + 1] {
+                    for (QTextBlock b = document()->findBlockByNumber(n); b.isValid(); b = b.next()) {
+                        const auto *bi = static_cast<BlockInfo *>(b.userData());
+                        if (!bi || bi->kind != BlockInfo::Code) break;
+                        rehighlightBlock(b);
+                    }
+                }, Qt::QueuedConnection);
+            }
+        }
         QTextCharFormat f = fontFormat(mono);
         f.setForeground(k.faint);
         setFormat(0, int(text.size()), f);
@@ -262,13 +325,34 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     if (fence) {
         setCurrentBlockState(fence);
         info->kind = BlockInfo::Code;
+        info->lang = prevInfo ? prevInfo->lang : QString();
         QTextCharFormat f = fontFormat(mono);
-        f.setForeground(k.ink2);
+        f.setForeground(k.ink);
         setFormat(0, int(text.size()), f);
+        if (live) {
+            for (const code::Span &sp : code::tokenize(text, info->lang)) {
+                QTextCharFormat t = f;
+                switch (sp.token) {
+                case code::Keyword: t.setForeground(k.synKeyword); break;
+                case code::Type: t.setForeground(k.synType); break;
+                case code::String: t.setForeground(k.synString); break;
+                case code::Number: t.setForeground(k.synNumber); break;
+                case code::Comment: t.setForeground(k.synComment); t.setFontItalic(true); break;
+                case code::Function: t.setForeground(k.synFunction); break;
+                case code::Plain: break;
+                }
+                setFormat(sp.start, sp.length, t);
+            }
+        }
         return;
     }
     setCurrentBlockState(0);
     if (tableBlock(text, info, live, active, mono)) return;
+    if (live && text.trimmed().isEmpty()) {
+        // Blank lines separate blocks; rendered, they are a gap, not a line.
+        info->kind = BlockInfo::Blank;
+        return;
+    }
 
     QTextCharFormat base;
     int from = 0;
@@ -368,11 +452,19 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         if (info->kind != BlockInfo::Image) info->kind = BlockInfo::Heading;
         info->level = int(m.capturedLength(1));
         base = fontFormat(m_headingFonts[info->level - 1]);
-        base.setForeground(k.ink);
+        base.setForeground(info->level >= 6 ? k.ink2 : k.ink);
         setFormat(0, int(text.size()), base);
         from = int(m.capturedEnd());
-        if (!active) hide(0, from);
-        else {
+        if (live) {
+            // "## " keeps one small width shown or hidden and sits left of
+            // the text column, so revealing it never moves the heading.
+            QTextCharFormat mk = fontFormat(m_headingMarkFont);
+            mk.setForeground(active ? k.faint : QColor(Qt::transparent));
+            mk.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+            mk.setFontLetterSpacing(0);
+            setFormat(0, from, mk);
+            info->outdent = std::ceil(advance(mk, text.left(from)));
+        } else {
             QTextCharFormat mk = base;
             mk.setForeground(k.faint);
             setFormat(0, from, mk);
@@ -398,7 +490,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     if (auto m = re(R"(^(\s{0,3}>\s?))").match(text); m.hasMatch()) {
         info->kind = BlockInfo::Quote;
         if (live) {
-            base = fontFormat(m_quoteFont);
+            base = QTextCharFormat();
             base.setForeground(k.ink2);
             setFormat(0, int(text.size()), base);
         }
@@ -409,20 +501,68 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         QTextCharFormat mark = live ? base : fontFormat(m_monoSourceFont);
         mark.setForeground(live && !active ? QColor(Qt::transparent) : k.faint);
         if (live) {
+            // The same 18 px the preview leaves between bar and text.
+            const QString marker = text.left(from);
+            QTextCharFormat plain = mark;
+            plain.setFontLetterSpacing(0);
+            const qreal natural = advance(plain, marker);
             mark.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-            mark.setFontLetterSpacing(6);
+            mark.setFontLetterSpacing(std::max<qreal>(0, (18 - natural) / std::max<qsizetype>(1, marker.size())));
         }
         setFormat(0, from, mark);
         info->hang = advance(mark, text.left(from));
     }
 
     // Lists and tasks.
-    if (auto m = re(R"(^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?)").match(text, from); m.hasMatch() && m.capturedStart() == from) {
+    // Anchored where the quote marker ends, so lists inside quotes count.
+    if (auto m = re(R"((\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?)").match(text, from, QRegularExpression::NormalMatch,
+                                                                         QRegularExpression::AnchorAtOffsetMatchOption);
+        m.hasMatch() && m.capturedStart() == from) {
         const bool ordered = m.captured(2).front().isDigit();
         QTextCharFormat faint = base; // markers keep the line's font, so widths match
         faint.setForeground(k.faint);
         const int markStart = int(m.capturedStart(2));
         const int markLen = int(m.capturedLength(2));
+        const int markEnd = int(m.capturedEnd());
+        int indent = 0;
+        for (QChar ch : m.captured(1)) indent += ch == u'\t' ? 4 : 1;
+        info->listIndent = indent;
+        info->listDepth = 0;
+        // Depth from the items above: deeper than the nearest shallower one.
+        int scanned = 0;
+        for (QTextBlock b = currentBlock().previous(); b.isValid() && scanned < 200; b = b.previous(), ++scanned) {
+            const auto *bi = static_cast<BlockInfo *>(b.userData());
+            if (!bi) break;
+            if (bi->listIndent < 0) {
+                if (bi->kind == BlockInfo::Blank || bi->hang > 0) continue; // loose lists, wrapped text
+                break;
+            }
+            if (bi->listIndent < indent) {
+                info->listDepth = bi->listDepth + 1;
+                break;
+            }
+            if (bi->listIndent == indent) {
+                info->listDepth = bi->listDepth;
+                break;
+            }
+        }
+        // The marker and the space after it take a fixed width, shown or
+        // hidden, matching the preview's marker column.
+        const QString markerText = text.mid(markStart, markEnd - markStart);
+        auto fit = [&](QTextCharFormat f, qreal target) {
+            if (!live) return f;
+            QTextCharFormat plain = f;
+            plain.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+            plain.setFontLetterSpacing(0);
+            QString sample = markerText;
+            // "[ ]" and "[x]" take the same width, so ticking never moves text.
+            if (!m.captured(4).isEmpty()) sample.replace(int(m.capturedStart(4)) - markStart + 1, 1, u'x');
+            target = std::max(target, std::ceil(advance(plain, sample)));
+            const qreal natural = advance(plain, markerText);
+            f.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+            f.setFontLetterSpacing(std::max<qreal>(0, (target - natural) / std::max<qsizetype>(1, markerText.size())));
+            return f;
+        };
         if (!m.captured(4).isEmpty()) {
             const int box = int(m.capturedStart(4));
             const bool done = m.captured(4).at(1) != u' ';
@@ -431,36 +571,32 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                 // drawn over it (where the bullet was, for "- [ ]").
                 QTextCharFormat clear = base;
                 clear.setForeground(Qt::transparent);
-                setFormat(markStart, markLen, clear);
-                setFormat(box, 3, clear);
+                setFormat(markStart, markEnd - markStart, fit(clear, ordered ? 48 : 30));
                 info->tasks.append({box, done});
                 info->taskBoxes.append(ordered ? box : markStart);
                 if (done) {
                     QTextCharFormat d = base;
                     d.setForeground(k.muted);
                     d.setFontStrikeOut(true);
-                    setFormat(int(m.capturedEnd()), int(text.size() - m.capturedEnd()), d);
+                    setFormat(markEnd, int(text.size() - markEnd), d);
                 }
             } else {
-                setFormat(markStart, markLen, faint);
-                setFormat(box, 3, faint);
+                setFormat(markStart, markEnd - markStart, fit(faint, ordered ? 48 : 30));
             }
         } else if (!ordered) {
-            // A little air after the bullet, the same shown or hidden.
             QTextCharFormat mark = live && !active ? base : faint;
             if (live && !active) mark.setForeground(Qt::transparent);
-            if (live) {
-                mark.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-                mark.setFontLetterSpacing(6);
+            setFormat(markStart, markEnd - markStart, fit(mark, 22));
+            if (live && !active) {
+                info->bullets << markStart;
+                info->bulletDepth << info->listDepth;
             }
-            setFormat(markStart, markLen, mark);
-            if (live && !active) info->bullets << markStart;
         } else {
             QTextCharFormat num = base;
             num.setForeground(k.muted);
-            setFormat(markStart, markLen, num);
+            setFormat(markStart, markEnd - markStart, fit(num, 22));
         }
-        info->hang += advance(base, text.mid(from, m.capturedEnd() - from));
+        for (int i = from; i < markEnd; ++i) info->hang += advance(format(i), text.mid(i, 1));
         from = int(m.capturedEnd());
     }
 
@@ -556,10 +692,8 @@ MarkdownHighlighter::TableGeometry MarkdownHighlighter::tableGeometry(const QTex
     g.cols = int(std::max<qsizetype>(1, rows.value(0).size()));
     g.align = md::tableAlignments(start.next().text());
     while (g.align.size() < g.cols) g.align << int(Qt::AlignLeft);
-    for (QStringList &r : rows)
-        for (QString &c : r) c = md::plainInline(c);
-    const QFontMetricsF head(withSpacing(Theme::uiFont(std::max(11, m_px - 2), QFont::Medium)));
-    const QFontMetricsF body(withSpacing(Theme::uiFont(std::max(11, m_px - 2))));
+    const int cellPx = tablePx(m_px);
+    auto cellDoc = [&](int row, int col) { return tableCellDocument(rows[row][col], cellPx, row == 0, m_letterSpacing); };
     const qreal pad = 12;
     // Widths: natural when they fit; otherwise narrow columns keep theirs
     // and the wide ones share what is left, in proportion.
@@ -567,7 +701,10 @@ MarkdownHighlighter::TableGeometry MarkdownHighlighter::tableGeometry(const QTex
     for (int i = 0; i < rows.size(); ++i) {
         if (i == 1) continue;
         for (int c = 0; c < g.cols && c < rows[i].size(); ++c)
-            natural[c] = std::max(natural[c], (i == 0 ? head : body).horizontalAdvance(rows[i][c]) + 2 * pad + 1);
+            if (QTextDocument *d = cellDoc(i, c)) {
+                d->setTextWidth(-1);
+                natural[c] = std::max(natural[c], std::ceil(d->idealWidth()) + 2 * pad + 1);
+            }
     }
     const qreal avail = std::max(120, m_columnWidth - 2);
     QList<qreal> w = natural;
@@ -602,10 +739,12 @@ MarkdownHighlighter::TableGeometry MarkdownHighlighter::tableGeometry(const QTex
             g.rowHeight << 2;
             continue;
         }
-        qreal h = (i == 0 ? head : body).height();
+        qreal h = QFontMetricsF(withSpacing(Theme::uiFont(cellPx))).height();
         for (int c = 0; c < g.cols && c < rows[i].size(); ++c) {
-            const QRectF r = (i == 0 ? head : body).boundingRect(QRectF(0, 0, w[c] - 2 * pad, 1e6), Qt::TextWordWrap, rows[i][c]);
-            h = std::max(h, r.height());
+            if (QTextDocument *d = cellDoc(i, c)) {
+                d->setTextWidth(std::max<qreal>(1, w[c] - 2 * pad));
+                h = std::max(h, d->size().height());
+            }
         }
         g.rowHeight << std::ceil(h + 16);
     }
@@ -637,6 +776,9 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
         }
     };
 
+    // Sizes follow the line: code in a heading is heading-sized.
+    const int basePx = base.hasProperty(QTextFormat::FontPixelSize) ? base.intProperty(QTextFormat::FontPixelSize) : m_px;
+    const QFont codeFont = basePx == m_px ? m_inlineCodeFont : withSpacing(Theme::mono(std::max(11, codePx(basePx))));
     // Inline code.
     for (auto it = re(R"((?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`))").globalMatch(text, from); it.hasNext();) {
         const auto m = it.next();
@@ -644,12 +786,29 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
         if (!free(s, e)) continue;
         taken.append({s, e});
         const int ticks = int(m.capturedLength(1));
-        QTextCharFormat c = fontFormat(m_inlineCodeFont);
+        QTextCharFormat c = fontFormat(codeFont);
         c.setForeground(k.ink);
-        c.setBackground(k.codeBg.darker(Theme::dark() ? 80 : 104));
+        if (!live) c.setBackground(k.codeInline);
         setFormat(s + ticks, e - s - 2 * ticks, c);
-        marker(s, ticks);
-        marker(e - ticks, ticks);
+        if (live) {
+            info->codeSpans.append({s, e, codePx(basePx)});
+            if (hideMarks) {
+                // The backticks turn into the pill's inner padding.
+                QTextCharFormat pad;
+                pad.setForeground(Qt::transparent);
+                pad.setProperty(QTextFormat::FontPixelSize, 1);
+                pad.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+                pad.setFontLetterSpacing(std::max(2.0, 5.0 / ticks));
+                setFormat(s, ticks, pad);
+                setFormat(e - ticks, ticks, pad);
+            } else {
+                setFormat(s, ticks, faint);
+                setFormat(e - ticks, ticks, faint);
+            }
+        } else {
+            marker(s, ticks);
+            marker(e - ticks, ticks);
+        }
     }
     // Wiki links.
     for (auto it = re(R"(\[\[([^\[\]\n]+?)\]\])").globalMatch(text, from); it.hasNext();) {
@@ -686,11 +845,7 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
         }
         info->links.append({s, e, m.captured(3), false});
         const int textStart = int(m.capturedStart(2)), textEnd = int(m.capturedEnd(2));
-        merge(textStart, textEnd - textStart, [&](QTextCharFormat &f) {
-            f.setForeground(k.ivy);
-            f.setFontUnderline(true);
-            f.setUnderlineColor(Theme::alpha(k.ivy, 0.45));
-        });
+        merge(textStart, textEnd - textStart, [&](QTextCharFormat &f) { f.setForeground(k.ivy); });
         marker(s, 1);
         marker(textEnd, e - textEnd);
     }
@@ -701,11 +856,7 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
         if (!free(s, e)) continue;
         taken.append({s, e});
         info->links.append({s, e, m.captured(0), false});
-        merge(s, e - s, [&](QTextCharFormat &f) {
-            f.setForeground(k.ivy);
-            f.setFontUnderline(true);
-            f.setUnderlineColor(Theme::alpha(k.ivy, 0.45));
-        });
+        merge(s, e - s, [&](QTextCharFormat &f) { f.setForeground(k.ivy); });
     }
     // Task metadata markers (📅 due, 🔁 repeat, ✅ done) on task lines.
     if (tasks::isTaskLine(text)) {
@@ -775,7 +926,7 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
         {R"((?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w]))", 1, [](QTextCharFormat &f) { f.setFontItalic(true); }},
         {R"((?<![_\w])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![_\w]))", 1, [](QTextCharFormat &f) { f.setFontItalic(true); }},
         {R"(~~(?=\S)(.+?)(?<=\S)~~)", 2, [&k](QTextCharFormat &f) { f.setFontStrikeOut(true); f.setForeground(k.muted); }},
-        {R"(==(?=\S)(.+?)(?<=\S)==)", 2, [&k](QTextCharFormat &f) { f.setBackground(Theme::alpha(k.warn, 0.25)); }},
+        {R"(==(?=\S)(.+?)(?<=\S)==)", 2, [&k, live](QTextCharFormat &f) { if (!live) f.setBackground(k.mark); }},
     };
     for (const Rule &rule : rules) {
         for (auto it = re(rule.pattern).globalMatch(text, from); it.hasNext();) {
@@ -783,6 +934,7 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
             const int s = int(m.capturedStart()), e = int(m.capturedEnd());
             if (!free(s, e)) continue;
             merge(s + rule.mark, e - s - 2 * rule.mark, rule.apply);
+            if (live && rule.pattern[0] == '=') info->markSpans.append({s, e, basePx});
             marker(s, rule.mark);
             marker(e - rule.mark, rule.mark);
         }

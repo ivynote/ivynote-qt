@@ -1,5 +1,6 @@
 #include "ui/render.h"
 
+#include "core/codesyntax.h"
 #include "core/markdown.h"
 
 #include <QDate>
@@ -15,6 +16,20 @@ void collect(const MD_CHAR *text, MD_SIZE size, void *user) {
 }
 
 QString escape(const QString &s) { return s.toHtmlEscaped(); }
+
+// Wraps every match in <span class="cls">. (QString::replace has no \0.)
+QString wrapMatches(const QString &text, const QRegularExpression &re, const QString &cls) {
+    QString out;
+    qsizetype last = 0;
+    for (auto it = re.globalMatch(text); it.hasNext();) {
+        const auto m = it.next();
+        out += text.mid(last, m.capturedStart() - last);
+        out += QStringLiteral("<span class=\"%1\">%2</span>").arg(cls, m.captured(0));
+        last = m.capturedEnd();
+    }
+    out += text.mid(last);
+    return out;
+}
 
 QString unescape(QString s) {
     s.replace(QLatin1String("&quot;"), QLatin1String("\""));
@@ -36,10 +51,10 @@ const QRegularExpression &listTag() {
     return re;
 }
 
-QString parseList(const QString &h, qsizetype &i, const QString &name, const QString &open);
+QString parseList(const QString &h, qsizetype &i, const QString &name, const QString &open, int depth);
 
 // Copies HTML up to the closing tag `stop` (consumed), rewriting lists.
-QString parseFlow(const QString &h, qsizetype &i, const QString &stop) {
+QString parseFlow(const QString &h, qsizetype &i, const QString &stop, int depth = 0) {
     QString out;
     while (i < h.size()) {
         const auto m = listTag().match(h, i);
@@ -53,14 +68,14 @@ QString parseFlow(const QString &h, qsizetype &i, const QString &stop) {
             out += m.captured(0);
             continue;
         }
-        out += parseList(h, i, name, m.captured(0));
+        out += parseList(h, i, name, m.captured(0), depth);
     }
     out += h.mid(i);
     i = h.size();
     return out;
 }
 
-QString parseList(const QString &h, qsizetype &i, const QString &name, const QString &open) {
+QString parseList(const QString &h, qsizetype &i, const QString &name, const QString &open, int depth) {
     struct Item {
         bool task = false;
         QString body;
@@ -78,7 +93,7 @@ QString parseList(const QString &h, qsizetype &i, const QString &name, const QSt
         if (!close && m.captured(2) == QLatin1String("li")) {
             Item it;
             it.task = m.captured(3).contains(QLatin1String("task-list-item"));
-            it.body = parseFlow(h, i, QStringLiteral("li"));
+            it.body = parseFlow(h, i, QStringLiteral("li"), depth + 1);
             items << it;
         }
     }
@@ -88,7 +103,10 @@ QString parseList(const QString &h, qsizetype &i, const QString &name, const QSt
     static const QRegularExpression start(QStringLiteral(R"RE(start="(\d+)")RE"));
     int number = 1;
     if (const auto sm = start.match(open); sm.hasMatch()) number = sm.captured(1).toInt();
-    QString out = QStringLiteral("<table class=\"t\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\">");
+    // Disc, circle, square by depth: the bullets the live editor draws.
+    static const QString bullets[3] = {QStringLiteral("•"), QStringLiteral("◦"), QStringLiteral("▪")};
+    const QString bullet = bullets[depth % 3];
+    QString out = QStringLiteral("<table class=\"%1\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\">").arg(depth ? QStringLiteral("tn") : QStringLiteral("t"));
     for (const Item &it : std::as_const(items)) {
         QString mark, body = it.body;
         bool done = false;
@@ -97,15 +115,36 @@ QString parseList(const QString &h, qsizetype &i, const QString &name, const QSt
             done = bm.captured(2) == QLatin1String("1");
             body = body.mid(bm.capturedEnd());
         } else {
-            mark = name == QLatin1String("ol") ? QStringLiteral("%1.").arg(number) : QStringLiteral("•");
+            mark = name == QLatin1String("ol") ? QStringLiteral("%1.").arg(number) : bullet;
         }
         number++;
         const bool box = mark.startsWith(u'<');
+        const bool ordered = name == QLatin1String("ol") && !box;
         out += QStringLiteral("<tr><td class=\"%1\" width=\"%2\" valign=\"top\">%3</td><td class=\"%4\" valign=\"top\">%5</td></tr>")
-                   .arg(box ? QStringLiteral("tb") : QStringLiteral("tm"), name == QLatin1String("ol") && !box ? QStringLiteral("28") : QStringLiteral("24"), mark,
+                   .arg(box ? QStringLiteral("tb") : ordered ? QStringLiteral("tm") : QStringLiteral("tu"), box ? QStringLiteral("30") : QStringLiteral("22"), mark,
                         done ? QStringLiteral("td") : QStringLiteral("ti"), body.trimmed());
     }
     return out + QStringLiteral("</table>\n");
+}
+
+// Colors fenced code with the tokenizer the live editor uses.
+QString highlightCode(const QString &html) {
+    static const QRegularExpression block(QStringLiteral(R"RE(<pre><code(?: class="language-([^"]*)")?>(.*?)</code></pre>)RE"),
+                                          QRegularExpression::DotMatchesEverythingOption);
+    QString out;
+    qsizetype last = 0;
+    for (auto it = block.globalMatch(html); it.hasNext();) {
+        const auto m = it.next();
+        out += html.mid(last, m.capturedStart() - last);
+        const QString lang = code::fenceLanguage(unescape(m.captured(1)));
+        QStringList lines = unescape(m.captured(2)).split(u'\n');
+        for (QString &line : lines) line = code::highlightHtml(line, lang);
+        out += QStringLiteral("<pre><code>") + lines.join(u'\n') + QStringLiteral("</code></pre>");
+        last = m.capturedEnd();
+    }
+    if (last == 0) return html;
+    out += html.mid(last);
+    return out;
 }
 
 QString layoutForView(QString html) {
@@ -113,6 +152,7 @@ QString layoutForView(QString html) {
     html = parseFlow(html, i, QString());
     // Code blocks on a padded panel, without the blank line md4c ends them with.
     html.replace(QLatin1String("\n</code></pre>"), QLatin1String("</code></pre>"));
+    html = highlightCode(html);
     static const QRegularExpression pre(QStringLiteral(R"RE(<pre>(.*?)</pre>)RE"), QRegularExpression::DotMatchesEverythingOption);
     html.replace(pre, QStringLiteral("<table class=\"c\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\"><tr><td class=\"c\"><pre>\\1</pre></td></tr></table>\n"));
     // Quotes with the ivy bar on the left, innermost first.
@@ -120,7 +160,7 @@ QString layoutForView(QString html) {
                                           QRegularExpression::DotMatchesEverythingOption);
     while (html.contains(QLatin1String("<blockquote>"))) {
         const QString before = html;
-        html.replace(quote, QStringLiteral("<table class=\"q\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\"><tr><td class=\"qb\" width=\"2\"></td>"
+        html.replace(quote, QStringLiteral("<table class=\"q\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\"><tr><td class=\"qb\" width=\"3\"></td>"
                                            "<td class=\"qt\">\\1</td></tr></table>\n"));
         if (html == before) break;
     }
@@ -146,7 +186,11 @@ QString renderMarkdown(const QString &markdown, const RenderOptions &opts) {
         // Mark the cells of Markdown tables before other tables are made.
         static const QRegularExpression cell(QStringLiteral(R"RE(<(td|th)((?: [^>]*)?)>)RE"));
         html.replace(cell, QStringLiteral("<\\1 class=\"g\"\\2>"));
-        html.replace(QLatin1String("<table>"), QLatin1String("<table class=\"g\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\">"));
+        // Header cells without an alignment read left, like the body.
+        html.replace(QLatin1String("<th class=\"g\">"), QLatin1String("<th class=\"g\" align=\"left\">"));
+        html.replace(QLatin1String("<table>"), QLatin1String("<table class=\"g\" border=\"1\" cellspacing=\"0\" cellpadding=\"0\">"));
+        // Qt's rich text knows <s>, not <del>.
+        html.replace(QLatin1String("<del>"), QLatin1String("<s>")).replace(QLatin1String("</del>"), QLatin1String("</s>"));
     }
 
     // Wiki links: <x-wikilink data-target="T">label</x-wikilink>
@@ -274,11 +318,31 @@ QString renderMarkdown(const QString &markdown, const RenderOptions &opts) {
             node = out;
         }
         if (node.contains(QStringLiteral("🔁"))) {
-            node.replace(repeatRe, QStringLiteral("<span class=\"task-repeat\">\\0</span>"));
+            node = wrapMatches(node, repeatRe, QStringLiteral("task-repeat"));
         }
         if (node.contains(QStringLiteral("✅"))) {
-            node.replace(doneRe, QStringLiteral("<span class=\"task-done\">\\0</span>"));
+            node = wrapMatches(node, doneRe, QStringLiteral("task-done"));
         }
+    };
+    // In the view a line break in the source stays a line break, as the
+    // live editor shows it; md4c writes soft breaks as bare newlines.
+    static const QRegularExpression blockTag(QStringLiteral(R"RE(^</?(p|ul|ol|li|h[1-6]|blockquote|pre|table|thead|tbody|tr|td|th|hr|div)\b)RE"));
+    QString prevTag;
+    auto softBreaks = [&](QString &node, const QString &nextTag) {
+        if (!opts.forView || !node.contains(u'\n')) return;
+        const bool blockBefore = prevTag.isEmpty() || blockTag.match(prevTag).hasMatch() || prevTag.startsWith(QLatin1String("<br"));
+        const bool blockAfter = nextTag.isEmpty() || blockTag.match(nextTag).hasMatch();
+        qsizetype a = 0, z = node.size();
+        if (blockBefore)
+            while (a < z && node[a] == u'\n') ++a;
+        if (blockAfter)
+            while (z > a && node[z - 1] == u'\n') --z;
+        if (a >= z) return;
+        QString mid = node.mid(a, z - a);
+        if (!mid.contains(u'\n')) return;
+        if (blockBefore && blockAfter && mid.trimmed().isEmpty()) return;
+        mid.replace(u'\n', QLatin1String("<br>"));
+        node = node.left(a) + mid + node.mid(z);
     };
     result.clear();
     last = 0;
@@ -291,7 +355,9 @@ QString renderMarkdown(const QString &markdown, const RenderOptions &opts) {
         if (!codeDepth) {
             node.replace(mark, QStringLiteral("<span class=\"mark\">\\1</span>"));
             if (inTaskLi) styleTaskMarkers(node, inDoneTask);
+            softBreaks(node, m.captured(0));
         }
+        prevTag = m.captured(0);
         const QString tag = m.captured(0);
         result += node + tag;
         if (tag.startsWith(QLatin1String("<code")) || tag == QLatin1String("<pre>")) ++codeDepth;

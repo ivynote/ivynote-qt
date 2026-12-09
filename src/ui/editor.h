@@ -127,6 +127,8 @@ private:
     void updateLineHeightCache();
     void applyLineHeight();
     void updateMargins();
+    int sideMargin() const;
+    QList<QRectF> spanRects(const QTextBlock &block, int start, int end, const QFont &font, qreal padY) const;
     void updateCompletion();
     void insertCompletion(const QString &title);
     void updateInlinePopup();
@@ -170,6 +172,7 @@ private:
     bool m_typographyReady = false;
     int m_bodyLhPct = 125;
     int m_codeLhPct = 115;
+    int m_blankLhPct = 60;
     int m_headingLhPct[6] = {100, 100, 105, 110, 110, 110};
     int m_lastLine = -1;
     bool m_userPlacedCursor = false;

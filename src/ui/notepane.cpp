@@ -219,7 +219,7 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
     // without padding the title starts exactly where the text does.
     m_title->setStyleSheet(QStringLiteral("QLineEdit{border:0;padding:0;margin:0;background:transparent;}"));
     m_title->setTextMargins(0, 0, 0, 0);
-    m_title->setFont(Theme::serif(26));
+    m_title->setFont(Theme::uiFont(28, QFont::Bold));
     m_title->setPlaceholderText(T("无标题"));
     m_title->setMaxLength(300);
     m_title->setAttribute(Qt::WA_MacShowFocusRect, false);
@@ -366,7 +366,7 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
     m_lockIcon->setAlignment(Qt::AlignCenter);
     auto *lockTitle = new QLabel(T("这篇笔记已加密"), m_lockPanel);
     lockTitle->setAlignment(Qt::AlignCenter);
-    lockTitle->setFont(Theme::serif(20));
+    lockTitle->setFont(Theme::uiFont(20, QFont::Bold));
     m_lockHint = mutedLabel(QString(), m_lockPanel, 12.5);
     m_lockHint->setAlignment(Qt::AlignCenter);
     m_lockHint->setWordWrap(true);
@@ -1435,7 +1435,7 @@ void NotePane::setTypography(int px, qreal lineHeight, qreal letterSpacing, int 
     m_lineHeight = std::clamp(lineHeight, 1.20, 2.20);
     m_letterSpacing = std::clamp(letterSpacing, -1.0, 4.0);
     m_editorWidth = std::clamp(editorWidth, 560, 1080);
-    QFont titleFont = Theme::serif(std::clamp(qRound(m_fontSize * 1.75), 22, 36));
+    QFont titleFont = Theme::uiFont(std::clamp(qRound(m_fontSize * 1.9), 24, 40), QFont::Bold);
     if (!qFuzzyIsNull(m_letterSpacing)) titleFont.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
     m_title->setFont(titleFont);
     m_editor->setTypography(m_fontSize, m_lineHeight, m_letterSpacing);

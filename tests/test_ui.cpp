@@ -848,6 +848,64 @@ private slots:
         QVERIFY(renderMarkdown(QStringLiteral("- [x] b")).contains(QStringLiteral("☑")));
     }
 
+    void viewKeepsLineBreaksAndStylesMarkers() {
+        RenderOptions o;
+        o.forView = true;
+        // A line break in the source stays one, as the live editor shows it.
+        const QString soft = renderMarkdown(QStringLiteral("one\ntwo\n\n> a\n> b\n\n- x\n  - y"), o);
+        QVERIFY(soft.contains(QLatin1String("one<br>two")));
+        QVERIFY(soft.contains(QLatin1String("a<br>b")));
+        QVERIFY(!soft.contains(QLatin1String("x<br>")));          // no break before a nested list
+        QVERIFY(!renderMarkdown(QStringLiteral("one\ntwo")).contains(QLatin1String("<br>"))); // clipboard HTML unchanged
+        QVERIFY(!renderMarkdown(QStringLiteral("a  \nb"), o).contains(QLatin1String("<br><br>")));
+        // Task markers keep their text (QString::replace has no \\0).
+        const QString tasks = renderMarkdown(QStringLiteral("- [ ] a 🔁 every week\n- [x] b ✅ 2026-01-02"), o);
+        QVERIFY(tasks.contains(QStringLiteral("every week</span>")));
+        QVERIFY(tasks.contains(QStringLiteral("2026-01-02</span>")));
+        QVERIFY(!tasks.contains(QLatin1String("\\0")));
+        // Strikethrough Qt can draw; fenced code colored like the editor.
+        QVERIFY(renderMarkdown(QStringLiteral("~~gone~~"), o).contains(QLatin1String("<s>gone</s>")));
+        const QString code = renderMarkdown(QStringLiteral("```cpp\nint x = 1; // n\n```"), o);
+        QVERIFY(code.contains(QLatin1String("<span class=\"sx-t\">int</span>")));
+        QVERIFY(code.contains(QLatin1String("<span class=\"sx-n\">1</span>")));
+        QVERIFY(code.contains(QLatin1String("<span class=\"sx-c\">// n</span>")));
+        // Nested bullets change shape by depth.
+        QVERIFY(soft.contains(QStringLiteral("◦")));
+    }
+
+    void liveRenderingLayout() {
+        MarkdownEditor e;
+        e.resize(900, 700);
+        e.show();
+        e.setMode(MarkdownHighlighter::Live);
+        e.setMarkdown(QStringLiteral("intro\n\n## Heading\n\n> - [x] quoted task\n\n```py\nreturn 1\n```\n\nlong line"));
+        auto info = [&](int n) { return static_cast<BlockInfo *>(e.document()->findBlockByNumber(n).userData()); };
+        QCOMPARE(info(1)->kind, BlockInfo::Blank);
+        // Blank lines are a paragraph gap, shorter than a line of text.
+        {
+            MarkdownEditor gap;
+            gap.resize(900, 400);
+            gap.show();
+            gap.setMarkdown(QStringLiteral("a\n\nb\nc"));
+            auto *layout = gap.document()->documentLayout();
+            auto top = [&](int n) { return layout->blockBoundingRect(gap.document()->findBlockByNumber(n)).top(); };
+            QVERIFY2(top(2) - top(1) < (top(3) - top(2)) * 0.7, qPrintable(QStringLiteral("%1 vs %2").arg(top(2) - top(1)).arg(top(3) - top(2))));
+        }
+        // Heading markers hang left of the text, the same width shown or hidden.
+        QVERIFY(info(2)->outdent > 0);
+        QCOMPARE(e.document()->findBlockByNumber(2).blockFormat().textIndent(), -info(2)->outdent);
+        // Lists inside quotes render as lists.
+        QCOMPARE(info(4)->kind, BlockInfo::Quote);
+        QCOMPARE(info(4)->tasks.size(), 1);
+        QCOMPARE(info(7)->lang, QStringLiteral("py"));
+        // Lines fit the text column after the column's margins change.
+        e.setColumnWidth(500);
+        QCOMPARE(int(e.document()->textWidth()), e.viewport()->width());
+        e.resize(1300, 700);
+        QCOMPARE(int(e.document()->textWidth()), e.viewport()->width());
+        QCOMPARE(e.markdown(), QStringLiteral("intro\n\n## Heading\n\n> - [x] quoted task\n\n```py\nreturn 1\n```\n\nlong line"));
+    }
+
     void hangingIndentFollowsEdits() {
         MarkdownEditor e;
         e.resize(800, 600);
@@ -1701,7 +1759,7 @@ private slots:
         MarkdownEditor e;
         e.resize(900, 600);
         e.show();
-        e.setMarkdown(QStringLiteral("第一行文字\n## 二级标题\n第二行文字\n```\ncode1\ncode2\n```"));
+        e.setMarkdown(QStringLiteral("第一行文字\n第二行文字\n## 二级标题\n第三行文字\n```\ncode1\ncode2\n```"));
         auto *layout = e.document()->documentLayout();
         const qreal bodyStepDefault = layout->blockBoundingRect(e.document()->findBlockByNumber(1)).top() -
                                       layout->blockBoundingRect(e.document()->findBlockByNumber(0)).top();

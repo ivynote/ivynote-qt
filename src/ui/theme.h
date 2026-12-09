@@ -12,6 +12,9 @@ struct Tokens {
     QColor ivy, ivyHover, ivySoft, ivyInk;
     QColor warn, warnInk, warnSoft, danger, dangerSoft, ok, codeBg;
     QColor onIvy; // text on an ivy background
+    // Markdown content, shared by the live editor and the preview.
+    QColor codeInline, mark, quoteBar, tableHead, tableLine;
+    QColor synKeyword, synType, synString, synNumber, synComment, synFunction;
 };
 
 class Theme : public QObject {
@@ -27,6 +30,7 @@ public:
     Mode mode() const { return m_mode; }
     void apply();
 
+    static QString styleSheet(); // the app-wide sheet for the current tokens
     static QFont uiFont(qreal px, int weight = QFont::Normal);
     static QFont serif(qreal px, int weight = QFont::DemiBold);
     static QFont mono(qreal px);
@@ -39,7 +43,7 @@ public:
     // One corner radius for everything drawn by hand. Native controls on
     // Breeze, Fusion and Windows sit between square and ~4 px; larger, softer
     // corners next to them look out of place.
-    static constexpr qreal radius = 4;
+    static constexpr qreal radius = 6;
 
 signals:
     void changed();

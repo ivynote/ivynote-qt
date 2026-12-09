@@ -1,4 +1,5 @@
 #include "core/agenda.h"
+#include "core/codesyntax.h"
 #include "core/diff.h"
 #include "core/format.h"
 #include "core/hlc.h"
@@ -21,6 +22,29 @@
 class CoreTest : public QObject {
     Q_OBJECT
 private slots:
+    void codeSyntax() {
+        QCOMPARE(code::fenceLanguage(QStringLiteral("```C++ title")), QStringLiteral("c++"));
+        QCOMPARE(code::fenceLanguage(QStringLiteral("~~~{.python}")), QStringLiteral("python"));
+        auto kinds = [](const QString &line, const QString &lang) {
+            QStringList out;
+            for (const code::Span &s : code::tokenize(line, lang)) out << line.mid(s.start, s.length) + u'=' + QString::number(s.token);
+            return out;
+        };
+        const QStringList c = kinds(QStringLiteral("if (x == \"a//b\") return f(1.5); // done"), QStringLiteral("js"));
+        QVERIFY(c.contains(QStringLiteral("if=%1").arg(code::Keyword)));
+        QVERIFY(c.contains(QStringLiteral("\"a//b\"=%1").arg(code::String)));
+        QVERIFY(c.contains(QStringLiteral("f=%1").arg(code::Function)));
+        QVERIFY(c.contains(QStringLiteral("1.5=%1").arg(code::Number)));
+        QVERIFY(c.contains(QStringLiteral("// done=%1").arg(code::Comment)));
+        // Hash comments only where the language has them; URLs stay code.
+        QVERIFY(kinds(QStringLiteral("x = 1 # note"), QStringLiteral("python")).contains(QStringLiteral("# note=%1").arg(code::Comment)));
+        QVERIFY(kinds(QStringLiteral("a = \"http://x\""), QStringLiteral("")).size() == 1);
+        QVERIFY(code::tokenize(QStringLiteral("plain words"), QStringLiteral("text")).isEmpty());
+        // An apostrophe is not a string.
+        QVERIFY(!kinds(QStringLiteral("don't stop"), QStringLiteral("sh")).join(u' ').contains(QStringLiteral("=%1").arg(code::String)));
+        QCOMPARE(code::highlightHtml(QStringLiteral("a<b"), QStringLiteral("text")), QStringLiteral("a&lt;b"));
+    }
+
     void agendaSkipsCompletedDeletedAndCode() {
         Note n;
         n.id = QStringLiteral("note");
