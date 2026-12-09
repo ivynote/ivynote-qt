@@ -891,6 +891,32 @@ private slots:
             auto top = [&](int n) { return layout->blockBoundingRect(gap.document()->findBlockByNumber(n)).top(); };
             QVERIFY2(top(2) - top(1) < (top(3) - top(2)) * 0.7, qPrintable(QStringLiteral("%1 vs %2").arg(top(2) - top(1)).arg(top(3) - top(2))));
         }
+        {
+            // Composing with an input method on a blank line gives it a full
+            // line until the text is committed or cancelled.
+            MarkdownEditor ime;
+            ime.resize(900, 400);
+            ime.show();
+            ime.setMarkdown(QStringLiteral("a\n\nb"));
+            const qreal body = ime.document()->firstBlock().blockFormat().lineHeight();
+            ime.setTextCursor(QTextCursor(ime.document()->findBlockByNumber(1)));
+            QVERIFY(ime.document()->findBlockByNumber(1).blockFormat().lineHeight() < body);
+            QInputMethodEvent compose(QStringLiteral("ni"), {});
+            QApplication::sendEvent(&ime, &compose);
+            QCOMPARE(ime.document()->findBlockByNumber(1).blockFormat().lineHeight(), body);
+            QInputMethodEvent cancel(QString(), {});
+            QApplication::sendEvent(&ime, &cancel);
+            QVERIFY(ime.document()->findBlockByNumber(1).blockFormat().lineHeight() < body);
+            QInputMethodEvent compose2(QStringLiteral("ni"), {});
+            QApplication::sendEvent(&ime, &compose2);
+            QInputMethodEvent commit(QString(), {});
+            commit.setCommitString(QStringLiteral("你"));
+            QApplication::sendEvent(&ime, &commit);
+            QCOMPARE(ime.markdown(), QStringLiteral("a\n你\nb"));
+            QCOMPARE(ime.document()->findBlockByNumber(1).blockFormat().lineHeight(), body);
+            ime.undo();
+            QCOMPARE(ime.markdown(), QStringLiteral("a\n\nb"));
+        }
         // Heading markers hang left of the text, the same width shown or hidden.
         QVERIFY(info(2)->outdent > 0);
         QCOMPARE(e.document()->findBlockByNumber(2).blockFormat().textIndent(), -info(2)->outdent);
@@ -904,6 +930,30 @@ private slots:
         e.resize(1300, 700);
         QCOMPARE(int(e.document()->textWidth()), e.viewport()->width());
         QCOMPARE(e.markdown(), QStringLiteral("intro\n\n## Heading\n\n> - [x] quoted task\n\n```py\nreturn 1\n```\n\nlong line"));
+    }
+
+    void themeSwitchReachesViewports() {
+        // The app style sheet pins palettes at polish time; the text areas
+        // must still follow a theme switch in both directions.
+        MarkdownEditor e;
+        MarkdownView v;
+        e.resize(500, 300);
+        v.resize(500, 300);
+        e.show();
+        v.show();
+        const auto original = Theme::instance()->mode();
+        for (auto mode : {Theme::Dark, Theme::Light, Theme::Dark}) {
+            Theme::instance()->setMode(mode);
+            QCoreApplication::processEvents();
+            const QColor surface = Theme::t().surface;
+            QCOMPARE(e.viewport()->palette().color(QPalette::Base), surface);
+            QCOMPARE(v.viewport()->palette().color(QPalette::Base), surface);
+            QImage img(e.viewport()->size(), QImage::Format_ARGB32);
+            img.fill(Qt::magenta);
+            e.viewport()->render(&img);
+            QCOMPARE(img.pixelColor(img.width() - 3, img.height() - 3).rgb(), surface.rgb());
+        }
+        Theme::instance()->setMode(original);
     }
 
     void hangingIndentFollowsEdits() {

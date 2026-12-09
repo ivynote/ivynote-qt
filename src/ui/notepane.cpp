@@ -535,6 +535,8 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
             lp.setColor(QPalette::Text, k.ink2);
             w->setPalette(lp);
         }
+        m_outline->viewport()->setPalette(m_outline->palette());
+        m_backlinks->viewport()->setPalette(m_backlinks->palette());
         m_backlinksButton->setIcon(icons::icon(QStringLiteral("backlink"), k.muted));
         m_lockIcon->setPixmap(icons::icon(QStringLiteral("lock"), k.muted).pixmap(QSize(40, 40)));
         QPalette ep = m_lockError->palette();

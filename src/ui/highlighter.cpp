@@ -8,6 +8,7 @@
 #include "ui/render.h"
 #include "core/i18n.h"
 #include <QCache>
+#include <QCoreApplication>
 #include <QPainter>
 
 #include <QDate>
@@ -87,9 +88,14 @@ protected:
 } // namespace
 
 QTextDocument *MarkdownHighlighter::tableCellDocument(const QString &cell, int px, bool header, qreal letterSpacing) {
-    static QCache<QString, QTextDocument> cache(4000);
+    // Emptied before QApplication goes: documents must not outlive it.
+    static QCache<QString, QTextDocument> *cache = [] {
+        auto *c = new QCache<QString, QTextDocument>(4000);
+        if (QCoreApplication *app = QCoreApplication::instance()) QObject::connect(app, &QObject::destroyed, [c] { c->clear(); });
+        return c;
+    }();
     const QString key = QStringLiteral("%1|%2|%3|%4|").arg(Theme::dark()).arg(px).arg(header).arg(letterSpacing) + cell;
-    if (QTextDocument *doc = cache.object(key)) return doc;
+    if (QTextDocument *doc = cache->object(key)) return doc;
     const Tokens &k = Theme::t();
     auto *doc = new QTextDocument;
     doc->setDocumentMargin(0);
@@ -111,7 +117,7 @@ QTextDocument *MarkdownHighlighter::tableCellDocument(const QString &cell, int p
     QTextOption option = doc->defaultTextOption();
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     doc->setDefaultTextOption(option);
-    cache.insert(key, doc);
+    cache->insert(key, doc);
     return doc;
 }
 
@@ -329,20 +335,19 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         QTextCharFormat f = fontFormat(mono);
         f.setForeground(k.ink);
         setFormat(0, int(text.size()), f);
-        if (live) {
-            for (const code::Span &sp : code::tokenize(text, info->lang)) {
-                QTextCharFormat t = f;
-                switch (sp.token) {
-                case code::Keyword: t.setForeground(k.synKeyword); break;
-                case code::Type: t.setForeground(k.synType); break;
-                case code::String: t.setForeground(k.synString); break;
-                case code::Number: t.setForeground(k.synNumber); break;
-                case code::Comment: t.setForeground(k.synComment); t.setFontItalic(true); break;
-                case code::Function: t.setForeground(k.synFunction); break;
-                case code::Plain: break;
-                }
-                setFormat(sp.start, sp.length, t);
+        // Colored the same in every mode and in the preview.
+        for (const code::Span &sp : code::tokenize(text, info->lang)) {
+            QTextCharFormat t = f;
+            switch (sp.token) {
+            case code::Keyword: t.setForeground(k.synKeyword); break;
+            case code::Type: t.setForeground(k.synType); break;
+            case code::String: t.setForeground(k.synString); break;
+            case code::Number: t.setForeground(k.synNumber); break;
+            case code::Comment: t.setForeground(k.synComment); t.setFontItalic(true); break;
+            case code::Function: t.setForeground(k.synFunction); break;
+            case code::Plain: break;
             }
+            setFormat(sp.start, sp.length, t);
         }
         return;
     }

@@ -324,6 +324,9 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
         p.setColor(QPalette::Window, Theme::t().surface);
         p.setColor(QPalette::Text, Theme::t().ink);
         setPalette(p);
+        // The app style sheet pins the viewport's palette at polish time, so
+        // the parent's palette no longer reaches it on a theme switch.
+        viewport()->setPalette(p);
         restylePopup();
         viewport()->update();
     });
@@ -331,6 +334,7 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     p.setColor(QPalette::Base, Theme::t().surface);
     p.setColor(QPalette::Window, Theme::t().surface);
     setPalette(p);
+    viewport()->setPalette(p);
     setTypography(m_px, m_lineHeight, m_letterSpacing);
 }
 
@@ -409,7 +413,7 @@ QTextBlockFormat MarkdownEditor::blockFormatFor(const QTextBlock &b) const {
         if (b.blockNumber() > 0) top = std::round(m_px * kTop[info->level - 1]);
         bottom = std::round(m_px * 0.2);
         indent = -info->outdent;
-    } else if (live && info && info->kind == BlockInfo::Blank) {
+    } else if (live && info && info->kind == BlockInfo::Blank && b.blockNumber() != m_composingBlock) {
         lh = m_blankLhPct;
     } else if (info && info->hang > 0) {
         left = std::round(info->hang);
@@ -1949,6 +1953,18 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *e) {
 
 void MarkdownEditor::inputMethodEvent(QInputMethodEvent *e) {
     QTextEdit::inputMethodEvent(e);
+    // A blank line is drawn short; while an input method composes on it,
+    // give it a full line so the preedit text has room.
+    const QTextBlock here = textCursor().block();
+    const int composing = e->preeditString().isEmpty() ? -1 : here.blockNumber();
+    if (composing != m_composingBlock) {
+        const int before = m_composingBlock;
+        m_composingBlock = composing;
+        QList<int> blocks;
+        if (before >= 0) blocks << before;
+        if (composing >= 0) blocks << composing;
+        relayout(blocks, false);
+    }
     if (!e->commitString().isEmpty()) {
         updateCompletion();
         updateInlinePopup();

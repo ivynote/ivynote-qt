@@ -128,8 +128,10 @@ void Theme::apply() {
     for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
         p.setColor(QPalette::Disabled, role, k.faint);
     p.setColor(QPalette::Inactive, QPalette::Highlight, alpha(k.ivy, m_dark ? 0.25 : 0.15));
-    QApplication::setPalette(p);
+    // Style sheet first: re-polishing restores palettes saved at the
+    // previous polish, so the new palette must be applied after it.
     if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) app->setStyleSheet(styleSheet());
+    QApplication::setPalette(p);
     emit changed();
 }
 
@@ -166,6 +168,15 @@ QString Theme::styleSheet() {
              "QMenu::item:disabled{color:%7;}"
              "QMenu::separator{height:1px;background:%2;margin:5px 8px;}")
              .arg(c(k.canvas), c(k.line), c(k.ink), c(alpha(k.ink, 0.07)), c(k.surface), c(k.ivySoft), c(k.faint));
+    s += QStringLiteral(
+             "QTabWidget::pane{border:1px solid %1;border-radius:8px;top:-1px;background:%2;}"
+             "QTabWidget::tab-bar{left:8px;}"
+             "QTabBar::tab{background:transparent;border:none;border-bottom:2px solid transparent;padding:7px 14px;margin:0px 2px;color:%3;}"
+             "QTabBar::tab:selected{color:%4;border-bottom:2px solid %5;}"
+             "QTabBar::tab:hover{color:%4;}"
+             "QGroupBox{border:1px solid %1;border-radius:8px;margin-top:22px;padding:10px 8px 8px 8px;}"
+             "QGroupBox::title{subcontrol-origin:margin;subcontrol-position:top left;left:2px;padding:0px 2px;color:%4;}")
+             .arg(c(k.line), c(k.surface), c(k.muted), c(k.ink), c(k.ivy));
     s += QStringLiteral(
              "QStatusBar{background:%1;border-top:1px solid %2;color:%3;padding-left:6px;}"
              "QStatusBar::item{border:none;}"

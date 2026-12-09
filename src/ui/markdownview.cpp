@@ -204,6 +204,7 @@ void MarkdownView::restyle() {
     p.setColor(QPalette::Base, k.surface);
     p.setColor(QPalette::Text, k.ink);
     setPalette(p);
+    viewport()->setPalette(p); // pinned by the app style sheet otherwise
     if (m_hasMarkdown) setMarkdown(m_markdown, m_options, m_title);
 }
 

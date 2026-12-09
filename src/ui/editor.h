@@ -173,6 +173,7 @@ private:
     int m_bodyLhPct = 125;
     int m_codeLhPct = 115;
     int m_blankLhPct = 60;
+    int m_composingBlock = -1; // a blank line an input method is composing on
     int m_headingLhPct[6] = {100, 100, 105, 110, 110, 110};
     int m_lastLine = -1;
     bool m_userPlacedCursor = false;
