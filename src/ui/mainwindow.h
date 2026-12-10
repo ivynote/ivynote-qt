@@ -106,6 +106,7 @@ private:
     QMenu *m_vaultMenu = nullptr;
     QActionGroup *m_modeGroup = nullptr;
     QAction *m_readAction = nullptr;
+    QAction *m_fullWidthAction = nullptr;
     QList<QAction *> m_noteActions;
     QList<QAction *> m_remoteActions;
 };

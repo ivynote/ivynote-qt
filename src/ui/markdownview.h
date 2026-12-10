@@ -24,6 +24,8 @@ public:
     void setTypography(int px, qreal lineHeight, qreal letterSpacing);
     void setColumnWidth(int maxWidth); // 0 = fill viewport (split/history); >0 = centered column (read mode)
     QRect textColumn() const;
+    // Room above the first line, for the note's title riding on the text.
+    void setTopInset(int px);
     // Renders and shows the Markdown; keeps the scroll position.
     void setMarkdown(const QString &markdown, RenderOptions opts, const QString &title = QString());
     void refreshAttachment(const QString &id);
@@ -34,15 +36,24 @@ public:
 
 signals:
     void columnChanged();
+    void imageZoomRequested(const QString &id); // attachment id or remote URL
 
 protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    bool viewportEvent(QEvent *event) override;
     QVariant loadResource(int type, const QUrl &name) override;
 
 private:
     void restyle();
+    QString imageAt(const QPoint &pos, QRect *rect = nullptr) const;
+    void updateZoomButton(const QPoint &pos);
+    class ImageZoomButton *m_zoomButton = nullptr;
+    QPoint m_pressPos;
     void updateMargins();
     int maxImageWidth() const;
     QImage cachedImageFor(const QString &id) const;
@@ -53,6 +64,8 @@ private:
     qreal m_lineHeight = 1.65;
     qreal m_letterSpacing = 0.0;
     int m_maxColumn = 0;
+    int m_topInset = 0;
+    void applyTopInset();
     bool m_hasMarkdown = false;
     QString m_markdown, m_title;
     RenderOptions m_options;

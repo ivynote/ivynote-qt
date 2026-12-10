@@ -57,6 +57,7 @@ int Prefs::fontSize() const { return std::clamp(QSettings().value(QStringLiteral
 double Prefs::lineHeight() const { return std::clamp(QSettings().value(QStringLiteral("ui/lineHeight"), kDefaultLineHeight).toDouble(), 1.20, 2.20); }
 double Prefs::letterSpacing() const { return std::clamp(QSettings().value(QStringLiteral("ui/letterSpacing"), kDefaultLetterSpacing).toDouble(), -1.0, 4.0); }
 int Prefs::editorWidth() const { return std::clamp(QSettings().value(QStringLiteral("ui/editorWidth"), kDefaultEditorWidth).toInt(), 560, 1080); }
+bool Prefs::fullWidth() const { return QSettings().value(QStringLiteral("ui/fullWidth"), false).toBool(); }
 int Prefs::editorMode() const { return std::clamp(QSettings().value(QStringLiteral("ui/editorMode"), 0).toInt(), 0, 3); }
 bool Prefs::reduceMotion() const { return QSettings().value(QStringLiteral("ui/reduceMotion"), false).toBool(); }
 QString Prefs::defaultNoteFolder() const { return QSettings().value(QStringLiteral("ui/defaultNoteFolder"), QString()).toString(); }
@@ -79,12 +80,18 @@ void Prefs::setLetterSpacing(double v) {
     emit changed();
 }
 void Prefs::setEditorWidth(int v) { QSettings().setValue(QStringLiteral("ui/editorWidth"), std::clamp(v, 560, 1080)); emit changed(); }
+void Prefs::setFullWidth(bool v) {
+    if (fullWidth() == v) return;
+    QSettings().setValue(QStringLiteral("ui/fullWidth"), v);
+    emit changed();
+}
 void Prefs::resetTypography() {
     QSettings s;
     s.setValue(QStringLiteral("ui/fontSize"), kDefaultFontSize);
     s.setValue(QStringLiteral("ui/lineHeight"), kDefaultLineHeight);
     s.setValue(QStringLiteral("ui/letterSpacing"), kDefaultLetterSpacing);
     s.setValue(QStringLiteral("ui/editorWidth"), kDefaultEditorWidth);
+    s.setValue(QStringLiteral("ui/fullWidth"), false);
     emit changed();
 }
 void Prefs::setEditorMode(int v) { QSettings().setValue(QStringLiteral("ui/editorMode"), std::clamp(v, 0, 3)); emit changed(); }
@@ -281,13 +288,25 @@ QWidget *SettingsDialog::generalTab() {
     connect(colWidth, &QSpinBox::valueChanged, p, &Prefs::setEditorWidth);
     typoGrid->addWidget(new QLabel(T("正文宽度"), typoGroup), 1, 2, Qt::AlignRight | Qt::AlignVCenter);
     typoGrid->addWidget(colWidth, 1, 3);
+    auto *fullWidth = new QCheckBox(T("全宽"), typoGroup);
+    fullWidth->setObjectName(QStringLiteral("fullWidthCheck"));
+    fullWidth->setToolTip(T("正文铺满窗口宽度"));
+    fullWidth->setChecked(p->fullWidth());
+    colWidth->setEnabled(!p->fullWidth());
+    connect(fullWidth, &QCheckBox::toggled, this, [p, colWidth](bool on) {
+        colWidth->setEnabled(!on);
+        p->setFullWidth(on);
+    });
+    typoGrid->addWidget(fullWidth, 2, 3);
     typoCol->addLayout(typoGrid);
 
     auto *resetBtn = new QPushButton(T("恢复默认排版"), typoGroup);
     resetBtn->setObjectName(QStringLiteral("resetTypographyBtn"));
-    connect(resetBtn, &QPushButton::clicked, this, [p, size, lineHeight, letterSpacing, colWidth] {
+    connect(resetBtn, &QPushButton::clicked, this, [p, size, lineHeight, letterSpacing, colWidth, fullWidth] {
         p->resetTypography();
-        const QSignalBlocker b1(size), b2(lineHeight), b3(letterSpacing), b4(colWidth);
+        const QSignalBlocker b1(size), b2(lineHeight), b3(letterSpacing), b4(colWidth), b5(fullWidth);
+        fullWidth->setChecked(p->fullWidth());
+        colWidth->setEnabled(!p->fullWidth());
         size->setValue(p->fontSize());
         lineHeight->setValue(p->lineHeight());
         letterSpacing->setValue(p->letterSpacing());

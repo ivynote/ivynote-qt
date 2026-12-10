@@ -48,6 +48,10 @@ public:
     int columnWidth() const { return m_maxColumn; }
     // The text column inside the editor, in its own coordinates.
     QRect textColumn() const;
+    // Room above the first line, for the note's title riding on the text.
+    void setTopInset(int px);
+    int topInset() const { return m_topInset; }
+    int appliedTopInset() const; // what the document has now (see restoreTopInset)
     void setWikiTitles(const QStringList &titles);
     void refreshAttachment(const QString &id);
     void clearImageCache();
@@ -80,6 +84,8 @@ public:
 
 signals:
     void edited();
+    void imageZoomRequested(const QString &id); // attachment id or remote URL
+    void topInsetApplied();
     void linkActivated(const QString &target, bool wiki);
     void attachmentRequested();
     void filesDropped(const QStringList &paths);
@@ -126,6 +132,12 @@ private:
     void updateActive();
     void updateLineHeightCache();
     void applyLineHeight();
+    void applyFrameMargins();
+    // The rendered image under `pos` (viewport coordinates) and its rectangle.
+    QString imageAt(const QPoint &pos, QRect *rect = nullptr) const;
+    bool viewportEvent(QEvent *e) override;
+    void updateZoomButton(const QPoint &pos);
+    void restoreTopInset();
     void updateMargins();
     int sideMargin() const;
     QList<QRectF> spanRects(const QTextBlock &block, int start, int end, const QFont &font, qreal padY) const;
@@ -166,14 +178,15 @@ private:
     QVariantAnimation m_reveal;
     QPixmap m_revealShot;
     int m_maxColumn = 720;
+    int m_topInset = 0;
+    class ImageZoomButton *m_zoomButton = nullptr;
+    bool m_insetStale = false;
     int m_px = 15;
     qreal m_lineHeight = 1.65;
     qreal m_letterSpacing = 0.0;
     bool m_typographyReady = false;
     int m_bodyLhPct = 125;
     int m_codeLhPct = 115;
-    int m_blankLhPct = 60;
-    int m_composingBlock = -1; // a blank line an input method is composing on
     int m_headingLhPct[6] = {100, 100, 105, 110, 110, 110};
     int m_lastLine = -1;
     bool m_userPlacedCursor = false;

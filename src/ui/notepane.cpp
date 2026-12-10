@@ -1,4 +1,7 @@
 #include "ui/notepane.h"
+#include "ui/settingsdialog.h"
+#include "ui/imageviewer.h"
+#include "ui/remoteimages.h"
 
 #include "core/diff.h"
 #include "core/format.h"
@@ -24,6 +27,7 @@
 #include <QBuffer>
 #include <QComboBox>
 #include <QFutureWatcher>
+#include <QImageReader>
 #include <QtConcurrent>
 #include <QShortcut>
 #include <QDateTime>
@@ -207,13 +211,16 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
     m_conflictBanner->hide();
     col->addWidget(m_conflictBanner);
 
-    // Title and meta, on the same column as the text.
-    m_headHost = new QWidget(this);
+    // Title and meta, on the same column as the text. They ride on top of
+    // the text (see alignHead): scrolling takes them away with the first
+    // lines, and the text views keep room for them above their first line.
+    m_headHost = new QWidget(main);
     auto *head = m_head = new QWidget(m_headHost);
     auto *headCol = new QVBoxLayout(head);
     headCol->setContentsMargins(0, 22, 0, 6);
     headCol->setSpacing(6);
     m_title = new QLineEdit(head);
+    m_title->setObjectName(QStringLiteral("noteTitle"));
     m_title->setFrame(false);
     // Native styles pad line edits differently (Breeze adds several pixels);
     // without padding the title starts exactly where the text does.
@@ -244,9 +251,9 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
     metaLayout->addWidget(m_savedLabel);
     headCol->addWidget(metaRow);
     auto *headRow = new QHBoxLayout(m_headHost);
-    headRow->setContentsMargins(24, 0, 24, 0);
+    headRow->setContentsMargins(0, 0, 0, 0);
     headRow->addWidget(head);
-    col->addWidget(m_headHost);
+    m_headHost->installEventFilter(this);
     m_findBar = new QWidget(this);
     m_findBar->setObjectName(QStringLiteral("noteFindBar"));
     auto *findCol = new QVBoxLayout(m_findBar);
@@ -388,6 +395,8 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
     lockOuter->addStretch(2);
     m_lockPanel->hide();
     col->addWidget(m_lockPanel, 1);
+    m_body->installEventFilter(this);
+    m_lockPanel->installEventFilter(this);
     connect(m_lockButton, &QToolButton::clicked, this, &NotePane::tryUnlock);
     connect(m_lockPassword, &QLineEdit::returnPressed, this, &NotePane::tryUnlock);
     passAppShortcuts(m_lockPassword);
@@ -456,10 +465,15 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
     connect(&m_indexTimer, &QTimer::timeout, this, &NotePane::refreshIndex);
     connect(&m_savedTimer, &QTimer::timeout, this, [this] { sink(m_savedLabel, 400); });
     connect(m_editor, &MarkdownEditor::columnChanged, this, &NotePane::alignHead);
+    connect(m_editor, &MarkdownEditor::topInsetApplied, this, &NotePane::alignHead);
+    connect(m_editor, &MarkdownEditor::imageZoomRequested, this, &NotePane::openImage);
+    connect(m_preview, &MarkdownView::imageZoomRequested, this, &NotePane::openImage);
     connect(m_preview, &MarkdownView::columnChanged, this, &NotePane::alignHead);
     // Split view: each side follows the other.
-    connect(m_editor->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { syncScroll(true); });
-    connect(m_preview->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { syncScroll(false); });
+    connect(m_editor->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { syncScroll(true); alignHead(); });
+    connect(m_preview->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { syncScroll(false); alignHead(); });
+    connect(m_editor, &MarkdownEditor::columnChanged, this, &NotePane::alignHead);
+    connect(m_editor, &MarkdownEditor::topInsetApplied, this, &NotePane::alignHead);
     connect(m_editor->document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this] { m_scrollMap.clear(); });
     connect(m_preview->document(), &QTextDocument::documentLayoutChanged, this, [this] {
         m_scrollMap.clear();
@@ -1103,14 +1117,12 @@ void NotePane::applyViewState() {
 
     if (m_reading) {
         m_editor->hide();
-        m_preview->setColumnWidth(m_editorWidth);
         m_preview->show();
     } else {
         m_editor->show();
-        m_preview->setColumnWidth(0);
         m_preview->setVisible(m_mode == EditorMode::Split);
-        m_editor->setColumnWidth(m_mode == EditorMode::Split ? std::min(m_editorWidth, 600) : m_editorWidth);
     }
+    applyColumnWidth();
     placeTopBar();
     alignHead();
 }
@@ -1280,14 +1292,52 @@ void NotePane::resizeEvent(QResizeEvent *e) {
 
 void NotePane::alignHead() {
     // The head spans the active pane's text column (centered in Live/Source/Read,
-    // narrower in Split view, beside the outline).
+    // narrower in Split view, beside the outline) and scrolls with its text.
+    if (!m_headHost) return;
+    QWidget *host = m_headHost->parentWidget();
+    const bool locked = m_locked;
+    QWidget *area = locked ? m_lockPanel : m_body;
+    QTextEdit *view = activeTextView();
     const QRect col = m_reading ? m_preview->textColumn() : m_editor->textColumn();
-    const QPoint at = m_reading ? m_preview->mapTo(this, col.topLeft()) : m_editor->mapTo(this, col.topLeft());
+    const QPoint at = view->mapTo(host, col.topLeft());
     const int left = std::max(0, at.x());
     // Leave room for the floating actions when the column runs close to the edge.
-    const int right = std::max({0, m_headHost->width() - left - col.width(), m_topBar->width() + 16});
-    if (auto *l = m_headHost->layout(); l->contentsMargins().left() != left || l->contentsMargins().right() != right)
-        l->setContentsMargins(left, 0, right, 0);
+    const int right = std::max({0, host->width() - left - col.width(), m_topBar->width() + 16});
+    const int w = std::max(1, host->width() - left - right);
+    QLayout *l = m_headHost->layout();
+    const int h = l->hasHeightForWidth() ? l->heightForWidth(w) : l->sizeHint().height();
+    // The text keeps the head's room above its first line.
+    m_editor->setTopInset(m_reading ? 0 : h);
+    m_preview->setTopInset(m_reading ? h : 0);
+    const int top = area->geometry().top();
+    const int scroll = locked ? 0 : view->verticalScrollBar()->value();
+    // Sits right above the first line, even while an undo step left the
+    // editor with an older amount of room (MarkdownEditor::restoreTopInset).
+    const int y = top - scroll + (locked || m_reading ? 0 : m_editor->appliedTopInset() - m_editor->topInset());
+    if (m_headHost->geometry() != QRect(left, y, w, h)) m_headHost->setGeometry(left, y, w, h);
+    // Clipped where the text area begins, so it never covers the bars above.
+    if (y >= top) {
+        if (!m_headHost->mask().isEmpty()) m_headHost->clearMask();
+    } else {
+        const QRegion visible = y + h > top ? QRegion(0, top - y, w, y + h - top) : QRegion(-2, -2, 1, 1);
+        if (m_headHost->mask() != visible) m_headHost->setMask(visible);
+    }
+    m_headHost->raise();
+    m_topBar->raise();
+}
+
+bool NotePane::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == m_headHost) {
+        if (event->type() == QEvent::LayoutRequest) QTimer::singleShot(0, this, &NotePane::alignHead);
+        // The head lies on the text: the wheel over it scrolls the text.
+        if (event->type() == QEvent::Wheel && !m_locked) {
+            QCoreApplication::sendEvent(activeTextView()->verticalScrollBar(), event);
+            return true;
+        }
+    } else if ((watched == m_body || watched == m_lockPanel) && (event->type() == QEvent::Move || event->type() == QEvent::Resize)) {
+        alignHead();
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void NotePane::buildScrollMap() {
@@ -1442,8 +1492,28 @@ void NotePane::setTypography(int px, qreal lineHeight, qreal letterSpacing, int 
     m_title->setFont(titleFont);
     m_editor->setTypography(m_fontSize, m_lineHeight, m_letterSpacing);
     m_preview->setTypography(m_fontSize, m_lineHeight, m_letterSpacing);
-    if (m_reading) m_preview->setColumnWidth(m_editorWidth);
-    else m_editor->setColumnWidth(m_mode == EditorMode::Split ? std::min(m_editorWidth, 600) : m_editorWidth);
+    applyColumnWidth();
+    alignHead();
+}
+
+int NotePane::columnWidth() const {
+    // Full width: a column wider than any window, so only the side gutters remain.
+    return m_fullWidth ? 1 << 20 : m_editorWidth;
+}
+
+void NotePane::applyColumnWidth() {
+    if (m_reading) {
+        m_preview->setColumnWidth(columnWidth());
+    } else {
+        m_preview->setColumnWidth(0);
+        m_editor->setColumnWidth(m_mode == EditorMode::Split ? std::min(m_editorWidth, 600) : columnWidth());
+    }
+}
+
+void NotePane::setFullWidth(bool on) {
+    if (m_fullWidth == on) return;
+    m_fullWidth = on;
+    applyColumnWidth();
     alignHead();
 }
 
@@ -1622,6 +1692,9 @@ void NotePane::showMoreMenu() {
         readAct->setChecked(m_reading);
         menu.addAction(icons::themed("diff"), T("对比差异 (Diff)"), this, [this, id] { emit diffRequested(id, m_conflictTargetId); });
     }
+    QAction *fullAct = menu.addAction(icons::themed("width"), T("全宽"), this, [](bool checked) { Prefs::instance()->setFullWidth(checked); });
+    fullAct->setCheckable(true);
+    fullAct->setChecked(m_fullWidth);
     // The three editor modes are rarely switched, so they live here.
     QMenu *modes = menu.addMenu(icons::themed("eye"), T("编辑模式"));
     auto *modeGroup = new QActionGroup(modes);
@@ -1675,4 +1748,44 @@ void NotePane::showMoreMenu() {
         });
     }
     menu.exec(m_moreButton->mapToGlobal(QPoint(m_moreButton->width() - menu.sizeHint().width(), m_moreButton->height())));
+}
+
+void NotePane::openImage(const QString &id) {
+    if (id.isEmpty()) return;
+    if (RemoteImages::isRemote(id)) {
+        const QImage img = RemoteImages::instance()->cachedImage(id);
+        if (!img.isNull()) ImageViewer::open(this, img, QUrl(id).fileName());
+        return;
+    }
+    Session *s = m_session;
+    if (!s) return;
+    // The copy on screen at once; the original file, decoded off the UI
+    // thread, replaces it when it is sharper.
+    QImage shown = s->cachedImage(id, false);
+    if (shown.isNull()) shown = s->cachedImage(id, true);
+    const QString caption = m_engine ? m_engine->attachments().value(id).name : QString();
+    QPointer<ImageViewer> viewer = shown.isNull() ? nullptr : ImageViewer::open(this, shown, caption);
+    QPointer<NotePane> self(this);
+    s->fileData(id, [self, viewer, caption, shownWidth = shown.width()](bool ok, const QByteArray &data) {
+        if (!ok || data.isEmpty() || !self) return;
+        auto *watcher = new QFutureWatcher<QImage>(self);
+        QObject::connect(watcher, &QFutureWatcher<QImage>::finished, self, [self, viewer, caption, watcher, shownWidth] {
+            const QImage img = watcher->result();
+            watcher->deleteLater();
+            if (img.isNull() || !self) return;
+            if (viewer) {
+                if (img.width() > shownWidth) viewer->setImage(img);
+            } else if (self->isVisible()) {
+                ImageViewer::open(self, img, caption);
+            }
+        });
+        watcher->setFuture(QtConcurrent::run([data] {
+            QBuffer buffer;
+            buffer.setData(data);
+            buffer.open(QIODevice::ReadOnly);
+            QImageReader reader(&buffer);
+            reader.setAutoTransform(true);
+            return reader.read();
+        }));
+    });
 }

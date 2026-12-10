@@ -44,7 +44,6 @@ public:
     int listIndent = -1;           // list items: leading whitespace, in columns
     int listDepth = 0;             // list items: nesting level
     qreal hang = 0;                // hanging indent of wrapped lines (lists, quotes)
-    qreal outdent = 0;             // heading markers hang left of the text by this much
     struct Span {
         int start = 0, end = 0; // [start, end) including the marks
         int px = 0;             // the span's font size
@@ -134,7 +133,6 @@ private:
     QFont m_monoLiveFont;
     QFont m_monoSourceFont;
     QFont m_inlineCodeFont;
-    QFont m_headingMarkFont;
     QFont m_headingFonts[6];
     int m_first = -1, m_last = -1;
     int m_columnWidth = 720;

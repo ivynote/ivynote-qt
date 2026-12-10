@@ -82,6 +82,7 @@ endif()
 add_library(ivyui STATIC
     src/ui/theme.cpp
     src/ui/icons.cpp
+    src/ui/imageviewer.cpp
     src/ui/widgets.cpp
     src/ui/toast.cpp
     src/ui/shelf.cpp

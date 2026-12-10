@@ -363,6 +363,7 @@ bool MainWindow::openVault(const QString &id) {
     {
         Prefs *p = Prefs::instance();
         m_pane->setTypography(p->fontSize(), p->lineHeight(), p->letterSpacing(), p->editorWidth());
+        m_pane->setFullWidth(p->fullWidth());
     }
     connect(s->engine(), &SyncEngine::conflict, this, [this](const QString &origId, const QString &copyId) {
         Toaster::show(T("同一处被两台设备修改，另一份内容已存为冲突副本"), false, T("对比差异"), [this, origId, copyId] { openDiff(origId, copyId); });
@@ -493,6 +494,8 @@ void MainWindow::applyPrefs() {
     if (Theme::instance()->mode() != Theme::Mode(p->theme())) Theme::instance()->setMode(Theme::Mode(p->theme()));
     i18n::setLang(i18n::Lang(p->lang()));
     m_pane->setTypography(p->fontSize(), p->lineHeight(), p->letterSpacing(), p->editorWidth());
+    m_pane->setFullWidth(p->fullWidth());
+    if (m_fullWidthAction) m_fullWidthAction->setChecked(p->fullWidth());
     if (p->editorMode() != m_appliedOpenMode) {
         m_appliedOpenMode = p->editorMode();
         applyOpenMode(m_appliedOpenMode);
@@ -597,6 +600,9 @@ void MainWindow::buildMenus() {
     view->addSeparator();
     QAction *outline = view->addAction(T("大纲"), this, [this] { m_pane->toggleOutline(); });
     m_noteActions << outline;
+    m_fullWidthAction = view->addAction(T("全宽"), this, [](bool checked) { Prefs::instance()->setFullWidth(checked); });
+    m_fullWidthAction->setCheckable(true);
+    m_fullWidthAction->setChecked(Prefs::instance()->fullWidth());
     view->addSeparator();
     QMenu *theme = view->addMenu(T("主题"));
     auto *themeGroup = new QActionGroup(this);
@@ -1107,6 +1113,7 @@ void MainWindow::showSearch(const QString &initial) {
         {T("阅读模式"), shortcutText(QStringLiteral("Ctrl+Shift+E")), QStringLiteral("book"), [this] {
              if (!m_pane->noteId().isEmpty()) m_pane->toggleReading();
          }},
+        {T("切换全宽"), QString(), QStringLiteral("width"), [] { Prefs::instance()->setFullWidth(!Prefs::instance()->fullWidth()); }},
         {T("浅色主题"), QString(), QStringLiteral("sun"), [] { Prefs::instance()->setTheme(1); }},
         {T("深色主题"), QString(), QStringLiteral("moon"), [] { Prefs::instance()->setTheme(2); }},
         {T("跟随系统主题"), QString(), QStringLiteral("monitor"), [] { Prefs::instance()->setTheme(0); }},
