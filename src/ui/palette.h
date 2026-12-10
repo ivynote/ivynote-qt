@@ -7,6 +7,7 @@
 
 class QLineEdit;
 class QListWidget;
+class QTimer;
 class SyncEngine;
 
 struct PaletteCommand {
@@ -37,4 +38,5 @@ private:
     QList<PaletteCommand> m_commands;
     QLineEdit *m_input;
     QListWidget *m_list;
+    QTimer *m_debounce;
 };

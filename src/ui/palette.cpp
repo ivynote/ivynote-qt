@@ -9,7 +9,6 @@
 #include "ui/icons.h"
 #include "ui/theme.h"
 
-#include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QDateTime>
 #include <QKeyEvent>
@@ -20,7 +19,7 @@
 #include <QPropertyAnimation>
 #include <QScreen>
 #include <QStyledItemDelegate>
-#include <QTextDocument>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace {
@@ -58,27 +57,33 @@ public:
         p->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter, p->fontMetrics().elidedText(index.data(TitleRole).toString(), Qt::ElideRight, titleRect.width()));
         const QString snippet = index.data(SnippetRole).toString();
         if (!snippet.isEmpty()) {
+            // One line of plain runs and highlighted runs, painted directly:
+            // a rich-text document per row and repaint is far too slow here.
             const QVariantList marks = index.data(MarksRole).toList();
-            QString html;
-            int last = 0;
+            p->setFont(Theme::uiFont(12.5));
+            const QFontMetrics fm = p->fontMetrics();
+            const QRect line(x, r.top() + 30, r.right() - x - 8, 18);
+            p->setClipRect(line);
+            const QColor markBg = Theme::alpha(k.warn, 0.25);
+            int pen = line.left();
+            auto run = [&](qsizetype from, qsizetype to, bool marked) {
+                if (to <= from || pen >= line.right()) return;
+                const QString text = snippet.mid(from, to - from);
+                const int w = fm.horizontalAdvance(text);
+                if (marked) p->fillRect(QRect(pen, line.top(), w, line.height()), markBg);
+                p->setPen(marked ? k.ink : k.muted);
+                p->drawText(QRect(pen, line.top(), w + 1, line.height()), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, text);
+                pen += w;
+            };
+            qsizetype last = 0;
             for (const QVariant &v : marks) {
                 const QPoint m = v.toPoint();
                 if (m.x() < last) continue;
-                html += snippet.mid(last, m.x() - last).toHtmlEscaped();
-                html += QStringLiteral("<span style=\"background-color:%1;color:%2\">%3</span>")
-                            .arg(Theme::alpha(k.warn, 0.25).name(QColor::HexArgb), k.ink.name(), snippet.mid(m.x(), m.y() - m.x()).toHtmlEscaped());
+                run(last, m.x(), false);
+                run(m.x(), m.y(), true);
                 last = m.y();
             }
-            html += snippet.mid(last).toHtmlEscaped();
-            QTextDocument doc;
-            doc.setDefaultFont(Theme::uiFont(12.5));
-            doc.setDefaultStyleSheet(QStringLiteral("body{color:%1;}").arg(k.muted.name()));
-            doc.setHtml(QStringLiteral("<body>") + html + QStringLiteral("</body>"));
-            doc.setDocumentMargin(0);
-            doc.setTextWidth(r.right() - x - 8);
-            p->translate(x, r.top() + 30);
-            p->setClipRect(QRect(0, 0, r.right() - x - 8, 18));
-            doc.drawContents(p);
+            run(last, snippet.size(), false);
         }
         p->restore();
     }
@@ -115,8 +120,29 @@ CommandPalette::CommandPalette(SyncEngine *engine, QList<PaletteCommand> command
     lp.setColor(QPalette::Base, Theme::t().surface);
     m_list->setPalette(lp);
     col->addWidget(m_list, 1);
-    connect(m_input, &QLineEdit::textChanged, this, &CommandPalette::update);
-    connect(m_input, &QLineEdit::returnPressed, this, &CommandPalette::activate);
+    // Typing coalesces into one search once keys pause briefly, so a burst of
+    // keystrokes (or IME composition) does not run a full search per key.
+    m_debounce = new QTimer(this);
+    m_debounce->setSingleShot(true);
+    m_debounce->setInterval(90);
+    connect(m_debounce, &QTimer::timeout, this, [this] { update(m_input->text()); });
+    connect(m_input, &QLineEdit::textChanged, this, [this](const QString &q) {
+        // Commands and the recent list are cheap: show them at once.
+        if (q.startsWith(u'>') || q.trimmed().isEmpty()) {
+            m_debounce->stop();
+            update(q);
+        } else {
+            m_debounce->start();
+        }
+    });
+    connect(m_input, &QLineEdit::returnPressed, this, [this] {
+        // Enter right after typing acts on results for the text as typed.
+        if (m_debounce->isActive()) {
+            m_debounce->stop();
+            update(m_input->text());
+        }
+        activate();
+    });
     connect(m_list, &QListWidget::itemClicked, this, [this] { activate(); });
     m_input->installEventFilter(this);
 }
@@ -137,6 +163,7 @@ void CommandPalette::open(const QString &initial) {
     resize(w, h);
     move(host->mapToGlobal(QPoint((host->width() - w) / 2, int(host->height() * 0.12))));
     m_input->setText(initial);
+    m_debounce->stop();
     update(initial);
     if (!Theme::reducedMotion()) {
         // A quick fade where the window system can do it; a plain show elsewhere.
@@ -172,6 +199,7 @@ bool CommandPalette::eventFilter(QObject *o, QEvent *e) {
 }
 
 void CommandPalette::update(const QString &raw) {
+    m_list->setUpdatesEnabled(false);
     m_list->clear();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (raw.startsWith(u'>')) {
@@ -222,6 +250,7 @@ void CommandPalette::update(const QString &raw) {
         }
     }
     if (m_list->count()) m_list->setCurrentRow(0);
+    m_list->setUpdatesEnabled(true);
 }
 
 void CommandPalette::activate() {
