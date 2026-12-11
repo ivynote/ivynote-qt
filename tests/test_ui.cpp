@@ -1,5 +1,6 @@
 // Editor and renderer behavior (guide 13, "内容").
 #include "ui/editor.h"
+#include "ui/imageviewer.h"
 #include "ui/notepane.h"
 #include "ui/remoteimages.h"
 #include <QNetworkAccessManager>
@@ -881,45 +882,39 @@ private slots:
         e.setMarkdown(QStringLiteral("intro\n\n## Heading\n\n> - [x] quoted task\n\n```py\nreturn 1\n```\n\nlong line"));
         auto info = [&](int n) { return static_cast<BlockInfo *>(e.document()->findBlockByNumber(n).userData()); };
         QCOMPARE(info(1)->kind, BlockInfo::Blank);
-        // Blank lines are a paragraph gap, shorter than a line of text.
+        // A blank line is a full body line, so the line you are about to
+        // type on is the size of the text you will type.
         {
             MarkdownEditor gap;
             gap.resize(900, 400);
             gap.show();
+            gap.setMode(MarkdownHighlighter::Live);
             gap.setMarkdown(QStringLiteral("a\n\nb\nc"));
             auto *layout = gap.document()->documentLayout();
             auto top = [&](int n) { return layout->blockBoundingRect(gap.document()->findBlockByNumber(n)).top(); };
-            QVERIFY2(top(2) - top(1) < (top(3) - top(2)) * 0.7, qPrintable(QStringLiteral("%1 vs %2").arg(top(2) - top(1)).arg(top(3) - top(2))));
+            QVERIFY2(qAbs((top(2) - top(1)) - (top(3) - top(2))) < 1.0,
+                     qPrintable(QStringLiteral("%1 vs %2").arg(top(2) - top(1)).arg(top(3) - top(2))));
         }
+        // Headings show their "## " as source only while being edited, at
+        // the heading's own size; rendered, the markers take no room.
         {
-            // Composing with an input method on a blank line gives it a full
-            // line until the text is committed or cancelled.
-            MarkdownEditor ime;
-            ime.resize(900, 400);
-            ime.show();
-            ime.setMarkdown(QStringLiteral("a\n\nb"));
-            const qreal body = ime.document()->firstBlock().blockFormat().lineHeight();
-            ime.setTextCursor(QTextCursor(ime.document()->findBlockByNumber(1)));
-            QVERIFY(ime.document()->findBlockByNumber(1).blockFormat().lineHeight() < body);
-            QInputMethodEvent compose(QStringLiteral("ni"), {});
-            QApplication::sendEvent(&ime, &compose);
-            QCOMPARE(ime.document()->findBlockByNumber(1).blockFormat().lineHeight(), body);
-            QInputMethodEvent cancel(QString(), {});
-            QApplication::sendEvent(&ime, &cancel);
-            QVERIFY(ime.document()->findBlockByNumber(1).blockFormat().lineHeight() < body);
-            QInputMethodEvent compose2(QStringLiteral("ni"), {});
-            QApplication::sendEvent(&ime, &compose2);
-            QInputMethodEvent commit(QString(), {});
-            commit.setCommitString(QStringLiteral("你"));
-            QApplication::sendEvent(&ime, &commit);
-            QCOMPARE(ime.markdown(), QStringLiteral("a\n你\nb"));
-            QCOMPARE(ime.document()->findBlockByNumber(1).blockFormat().lineHeight(), body);
-            ime.undo();
-            QCOMPARE(ime.markdown(), QStringLiteral("a\n\nb"));
+            const QTextBlock h = e.document()->findBlockByNumber(2);
+            QCOMPARE(h.blockFormat().textIndent(), 0.0);
+            auto markX = [&] {
+                const QTextLine line = h.layout()->lineAt(0);
+                return line.cursorToX(3);
+            };
+            QVERIFY(markX() < 4);
+            e.activateWindow();
+            e.setFocus();
+            QVERIFY(QTest::qWaitForWindowActive(&e));
+            e.setTextCursor(QTextCursor(h));
+            QVERIFY(info(2)->active);
+            const QTextCharFormat mark = h.layout()->formats().isEmpty() ? QTextCharFormat() : h.layout()->formats().first().format;
+            QVERIFY(mark.foreground().color().alpha() > 0);
+            QVERIFY(markX() > 10);
+            QCOMPARE(e.document()->findBlockByNumber(2).blockFormat().textIndent(), 0.0);
         }
-        // Heading markers hang left of the text, the same width shown or hidden.
-        QVERIFY(info(2)->outdent > 0);
-        QCOMPARE(e.document()->findBlockByNumber(2).blockFormat().textIndent(), -info(2)->outdent);
         // Lists inside quotes render as lists.
         QCOMPARE(info(4)->kind, BlockInfo::Quote);
         QCOMPARE(info(4)->tasks.size(), 1);
@@ -930,6 +925,76 @@ private slots:
         e.resize(1300, 700);
         QCOMPARE(int(e.document()->textWidth()), e.viewport()->width());
         QCOMPARE(e.markdown(), QStringLiteral("intro\n\n## Heading\n\n> - [x] quoted task\n\n```py\nreturn 1\n```\n\nlong line"));
+    }
+
+    void imageViewerZoomsAndFits() {
+        QWidget window;
+        window.resize(1000, 700);
+        window.show();
+        QImage img(2000, 1000, QImage::Format_RGB32);
+        img.fill(Qt::darkGreen);
+        QPointer<ImageViewer> v = ImageViewer::open(&window, img, QStringLiteral("photo.png"));
+        QVERIFY(v);
+        QCOMPARE(v->geometry(), window.rect());
+        // Fitted inside the window, never enlarged past its own size.
+        QVERIFY(v->fitted());
+        QVERIFY(v->zoom() > 0.3 && v->zoom() < 0.6);
+        const qreal fit = v->zoom();
+        v->zoomBy(2.0, QPointF(500, 350));
+        QVERIFY(!v->fitted());
+        QVERIFY(qAbs(v->zoom() - fit * 2) < 1e-6);
+        // A sharper copy keeps what is on screen.
+        QImage big(4000, 2000, QImage::Format_RGB32);
+        big.fill(Qt::darkGreen);
+        v->setImage(big);
+        QCOMPARE(v->image().size(), big.size());
+        QVERIFY(qAbs(v->zoom() - fit) < 1e-6);
+        QTest::keyClick(v, Qt::Key_1);
+        QCOMPARE(v->zoom(), 1.0);
+        QTest::keyClick(v, Qt::Key_0);
+        QVERIFY(v->fitted());
+        // The window resizing keeps a fitted picture fitted.
+        window.resize(600, 400);
+        QCOMPARE(v->geometry(), window.rect());
+        QVERIFY(v->zoom() < fit);
+        QTest::keyClick(v, Qt::Key_Escape);
+        QTRY_VERIFY(v.isNull());
+        // A small picture opens at its own size.
+        QImage small(120, 80, QImage::Format_RGB32);
+        small.fill(Qt::red);
+        QPointer<ImageViewer> s = ImageViewer::open(&window, small);
+        QCOMPARE(s->zoom(), 1.0);
+        delete s;
+    }
+
+    void noteTitleScrollsAndFullWidth() {
+        NotePane pane;
+        pane.resize(1400, 600);
+        QString body;
+        for (int i = 0; i < 80; ++i) body += QStringLiteral("line %1\n\n").arg(i);
+        pane.editor()->setMarkdown(body);
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+        auto *title = pane.findChild<QLineEdit *>(QStringLiteral("noteTitle"));
+        QVERIFY(title);
+        QWidget *head = title->parentWidget()->parentWidget();
+        QTRY_VERIFY(pane.editor()->topInset() > 0);
+        QCOMPARE(pane.editor()->topInset(), head->height());
+        // The first line sits below the title.
+        const QRectF first = pane.editor()->document()->documentLayout()->blockBoundingRect(pane.editor()->document()->firstBlock());
+        QVERIFY(first.top() >= head->height());
+        const int y0 = head->y();
+        pane.editor()->verticalScrollBar()->setValue(40);
+        QCOMPARE(head->y(), y0 - 40);
+        pane.editor()->verticalScrollBar()->setValue(0);
+        QCOMPARE(head->y(), y0);
+        // Full width: the text column runs (almost) edge to edge.
+        const int narrow = pane.editor()->textColumn().width();
+        pane.setFullWidth(true);
+        QVERIFY(pane.editor()->textColumn().width() > narrow);
+        QVERIFY(pane.editor()->textColumn().width() > pane.editor()->width() - 200);
+        pane.setFullWidth(false);
+        QCOMPARE(pane.editor()->textColumn().width(), narrow);
     }
 
     void themeSwitchReachesViewports() {

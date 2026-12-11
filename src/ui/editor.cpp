@@ -4,6 +4,7 @@
 #include "core/insertitems.h"
 #include "core/markdown.h"
 #include "core/tasks.h"
+#include "ui/imageviewer.h"
 #include "ui/remoteimages.h"
 #include "ui/taskpicker.h"
 #include "ui/theme.h"
@@ -36,6 +37,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QRegularExpression>
+#include <QCursor>
 #include <QScrollBar>
 #include <QStringListModel>
 #include <QStyledItemDelegate>
@@ -295,8 +297,11 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
         m_revealShot = QPixmap();
         viewport()->update();
     });
+    m_zoomButton = new ImageZoomButton(viewport());
+    connect(m_zoomButton, &ImageZoomButton::zoomRequested, this, &MarkdownEditor::imageZoomRequested);
     // A scrolled or edited view no longer matches the snapshot.
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        if (m_zoomButton->isVisible()) updateZoomButton(viewport()->mapFromGlobal(QCursor::pos()));
         if (m_reveal.state() == QAbstractAnimation::Running) {
             m_reveal.stop();
             m_revealShot = QPixmap();
@@ -316,6 +321,13 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
             m_hl->takeChanged();
         }
         if (m_loading || (removed == 0 && added == 0)) return;
+        // The redo history is gone with this edit: the title's room can be
+        // written again without losing anything (see restoreTopInset).
+        if (m_insetStale && !m_undoing) {
+            m_insetStale = false;
+            applyFrameMargins();
+            emit topInsetApplied();
+        }
         emit edited();
     });
     connect(Theme::instance(), &Theme::changed, this, [this, restylePopup] {
@@ -387,9 +399,6 @@ void MarkdownEditor::updateLineHeightCache() {
         const QFont headFont = MarkdownHighlighter::headingFont(m_px, i + 1);
         m_headingLhPct[i] = proportionalPercent(headEm, headPx, QFontMetricsF(headFont).height());
     }
-    // A blank line between blocks is a paragraph gap, as in the preview.
-    const qreal bodyNatural = QFontMetricsF(bodyFont).height();
-    m_blankLhPct = bodyNatural > 0 ? std::clamp(int(std::round(100.0 * 0.7 * bodyPx / bodyNatural)), 30, 100) : 60;
 }
 
 QTextBlockFormat MarkdownEditor::blockFormatFor(const QTextBlock &b) const {
@@ -412,9 +421,6 @@ QTextBlockFormat MarkdownEditor::blockFormatFor(const QTextBlock &b) const {
         static constexpr qreal kTop[] = {0.9, 0.8, 0.6, 0.45, 0.4, 0.4};
         if (b.blockNumber() > 0) top = std::round(m_px * kTop[info->level - 1]);
         bottom = std::round(m_px * 0.2);
-        indent = -info->outdent;
-    } else if (live && info && info->kind == BlockInfo::Blank && b.blockNumber() != m_composingBlock) {
-        lh = m_blankLhPct;
     } else if (info && info->hang > 0) {
         left = std::round(info->hang);
         indent = -left;
@@ -469,6 +475,7 @@ void MarkdownEditor::undo() {
     const QString before = toPlainText();
     QTextCursor c = textCursor();
     do { d->undo(&c); } while (toPlainText() == before && d->isUndoAvailable());
+    restoreTopInset();
     setTextCursor(c);
     m_undoing = false;
     m_loading = false;
@@ -498,6 +505,7 @@ void MarkdownEditor::redo() {
             break;
         }
     }
+    restoreTopInset();
     setTextCursor(c);
     m_undoing = false;
     m_loading = false;
@@ -511,13 +519,50 @@ void MarkdownEditor::applyLineHeight() {
     QList<int> all;
     for (int i = 0; i < document()->blockCount(); ++i) all << i;
     relayout(all, false);
-    // Room to scroll the last line up from the bottom edge.
+    applyFrameMargins();
+}
+
+void MarkdownEditor::applyFrameMargins() {
+    // Room to scroll the last line up from the bottom edge, and above the
+    // first line for the title.
     QTextFrameFormat ff = document()->rootFrame()->frameFormat();
-    ff.setBottomMargin(std::max(120, int(viewport()->height() * 0.4)));
-    ff.setTopMargin(6);
+    const qreal top = 6 + m_topInset;
+    const qreal bottom = std::max(120, int(viewport()->height() * 0.4));
+    if (ff.topMargin() == top && ff.bottomMargin() == bottom && ff.leftMargin() == kGutter + 2 && ff.rightMargin() == kGutter + 2) return;
+    ff.setBottomMargin(bottom);
+    ff.setTopMargin(top);
     ff.setLeftMargin(kGutter + 2);
     ff.setRightMargin(kGutter + 2);
+    const bool loading = m_loading, relayouting = m_relayout;
+    m_loading = m_relayout = true;
     document()->rootFrame()->setFrameFormat(ff);
+    m_loading = loading;
+    m_relayout = relayouting;
+}
+
+int MarkdownEditor::appliedTopInset() const {
+    return int(document()->rootFrame()->frameFormat().topMargin()) - 6;
+}
+
+void MarkdownEditor::restoreTopInset() {
+    // Root frame formats share Qt's undo stack, so a step may bring back an
+    // older one. Writing ours again now would drop the redo history: the
+    // title follows the room there is (appliedTopInset) until the next edit.
+    m_insetStale = appliedTopInset() != m_topInset;
+    if (m_insetStale) emit topInsetApplied();
+}
+
+void MarkdownEditor::setTopInset(int px) {
+    px = std::max(0, px);
+    if (m_topInset == px) return;
+    // Keep the text where it is on screen while the room above it changes.
+    const int delta = px - m_topInset;
+    m_topInset = px;
+    m_insetStale = false;
+    QScrollBar *bar = verticalScrollBar();
+    const int value = bar->value();
+    applyFrameMargins();
+    if (value > 0) bar->setValue(value + delta);
 }
 
 void MarkdownEditor::applyRemote(const QString &text) {
@@ -589,7 +634,7 @@ void MarkdownEditor::setTypography(int px, qreal lineHeight, qreal letterSpacing
 }
 
 void MarkdownEditor::setColumnWidth(int maxWidth) {
-    const int clamped = std::clamp(maxWidth, 400, 1400);
+    const int clamped = std::max(maxWidth, 400); // very large: fill the window
     if (m_maxColumn == clamped) return;
     const int before = m_hl->property("cw").toInt();
     m_maxColumn = clamped;
@@ -1513,7 +1558,47 @@ void MarkdownEditor::mouseMoveEvent(QMouseEvent *e) {
         }
     }
     viewport()->setCursor(hand ? Qt::PointingHandCursor : Qt::IBeamCursor);
+    if (!(e->buttons() & Qt::LeftButton)) updateZoomButton(e->pos());
     QTextEdit::mouseMoveEvent(e);
+}
+
+QString MarkdownEditor::imageAt(const QPoint &pos, QRect *rect) const {
+    if (m_hl->mode() != MarkdownHighlighter::Live) return {};
+    const QTextBlock block = cursorForPosition(pos).block();
+    const auto *info = static_cast<BlockInfo *>(block.userData());
+    if (!info || info->active) return {};
+    const QPointF off(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+    const QRectF r = document()->documentLayout()->blockBoundingRect(block).translated(off);
+    if (info->kind == BlockInfo::Image && info->imageSize.isValid()) {
+        // As paintEvent draws it.
+        const QRectF area(r.left(), r.top() + 6, info->imageSize.width(), info->imageSize.height());
+        if (!area.contains(pos)) return {};
+        if (rect) *rect = area.toAlignedRect();
+        return info->imageId;
+    }
+    if (info->kind == BlockInfo::ImageParagraph && info->imageDocument) {
+        const QPointF origin(r.left(), r.top() + 6);
+        QString key;
+        QRectF area;
+        if (!imageview::imageAt(info->imageDocument.data(), QPointF(pos) - origin, &key, &area)) return {};
+        if (rect) *rect = area.translated(origin).toAlignedRect();
+        return key;
+    }
+    return {};
+}
+
+bool MarkdownEditor::viewportEvent(QEvent *e) {
+    // The button goes with the pointer, and when the line turns to source.
+    if (e->type() == QEvent::Leave || e->type() == QEvent::MouseButtonPress) m_zoomButton->showFor({}, {});
+    else if (e->type() == QEvent::MouseButtonRelease) updateZoomButton(viewport()->mapFromGlobal(QCursor::pos()));
+    return QTextEdit::viewportEvent(e);
+}
+
+void MarkdownEditor::updateZoomButton(const QPoint &pos) {
+    if (!m_zoomButton) return;
+    QRect area;
+    const QString id = viewport()->rect().contains(pos) ? imageAt(pos, &area) : QString();
+    m_zoomButton->showFor(id, area);
 }
 
 void MarkdownEditor::contextMenuEvent(QContextMenuEvent *e) {
@@ -1808,6 +1893,7 @@ bool MarkdownEditor::continueList() {
 }
 
 void MarkdownEditor::keyPressEvent(QKeyEvent *e) {
+    m_zoomButton->showFor({}, {});
     m_userPlacedCursor = true;
     if (e->matches(QKeySequence::Undo)) return undo();
     if (e->matches(QKeySequence::Redo)) return redo();
@@ -1953,18 +2039,6 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *e) {
 
 void MarkdownEditor::inputMethodEvent(QInputMethodEvent *e) {
     QTextEdit::inputMethodEvent(e);
-    // A blank line is drawn short; while an input method composes on it,
-    // give it a full line so the preedit text has room.
-    const QTextBlock here = textCursor().block();
-    const int composing = e->preeditString().isEmpty() ? -1 : here.blockNumber();
-    if (composing != m_composingBlock) {
-        const int before = m_composingBlock;
-        m_composingBlock = composing;
-        QList<int> blocks;
-        if (before >= 0) blocks << before;
-        if (composing >= 0) blocks << composing;
-        relayout(blocks, false);
-    }
     if (!e->commitString().isEmpty()) {
         updateCompletion();
         updateInlinePopup();

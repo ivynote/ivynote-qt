@@ -50,6 +50,8 @@ public:
     void prepareOpenMode(EditorMode mode, bool reading);
     void setFontSize(int px);
     void setTypography(int px, qreal lineHeight, qreal letterSpacing, int editorWidth);
+    void setFullWidth(bool on); // the text fills the pane instead of a centered column
+    bool fullWidth() const { return m_fullWidth; }
     void toggleOutline();
     void insertFiles(const QStringList &paths);
     void pickFiles();
@@ -73,6 +75,7 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void placeTopBar();
@@ -94,7 +97,7 @@ private:
     void attach(const QByteArray &data, const QString &name, const QString &mime);
     void showMoreMenu();
     QString resolveTitle(const QString &title) const;
-    void alignHead();              // title and meta on the editor's text column
+    void alignHead();              // title and meta on the text column, scrolling with it
     void syncScroll(bool fromEditor); // split view: the other side follows
     void buildScrollMap();
 
@@ -120,6 +123,10 @@ private:
     qreal m_lineHeight = 1.65;
     qreal m_letterSpacing = 0.0;
     int m_editorWidth = 720;
+    bool m_fullWidth = false;
+    int columnWidth() const;
+    void applyColumnWidth();
+    void openImage(const QString &id); // full-window viewer for an attachment or remote image
     bool m_bodyDirty = false;
     bool m_titleDirty = false;
     QHash<QString, QString> m_titleIndex; // normalized title -> newest live note id
@@ -138,7 +145,7 @@ private:
     QWidget *m_banner;
     QWidget *m_conflictBanner;
     QLabel *m_conflictLabel;
-    QWidget *m_headHost;
+    QWidget *m_headHost = nullptr;
     QWidget *m_head;
     QWidget *m_body;
     QLineEdit *m_title;

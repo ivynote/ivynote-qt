@@ -668,6 +668,14 @@ inline constexpr Pair kEnglish[] = {
      "Stored locally on this device only (not synced to the cloud); updates immediately."},
     {"编辑模式与新建笔记模板会同步到这个账户的其他设备；排版设置仅保存在本机。",
      "Editor mode and new note templates sync to this account's other devices; typography settings stay on this device."},
+    {"全宽", "Full width"},
+    {"正文铺满窗口宽度", "Let the text fill the window"},
+    {"切换全宽", "Toggle full width"},
+    {"缩小", "Zoom out"},
+    {"放大", "Zoom in"},
+    {"适应窗口", "Fit to window"},
+    {"原始大小", "Actual size"},
+    {"放大查看", "View larger"},
 };
 
 } // namespace i18n

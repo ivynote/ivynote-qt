@@ -28,6 +28,7 @@ public:
     double lineHeight() const;  // 1.20-2.20 em (local-only)
     double letterSpacing() const; // -1.0..4.0 px (local-only)
     int editorWidth() const;    // 560-1080 px (local-only)
+    bool fullWidth() const;     // text fills the window, ignoring editorWidth (local-only)
     int editorMode() const;     // OpenMode (0=Live, 1=Source, 2=Split, 3=Read)
     bool reduceMotion() const;
     QString defaultNoteFolder() const;
@@ -41,6 +42,7 @@ public:
     void setLineHeight(double v);
     void setLetterSpacing(double v);
     void setEditorWidth(int v);
+    void setFullWidth(bool v);
     void resetTypography();
     void setEditorMode(int v);
     void setReduceMotion(bool v);

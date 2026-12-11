@@ -140,7 +140,6 @@ void MarkdownHighlighter::rebuildFonts() {
     m_monoLiveFont = withSpacing(Theme::mono(codePx(m_px)));
     m_monoSourceFont = withSpacing(Theme::mono(std::max(12, m_px - 2)));
     m_inlineCodeFont = withSpacing(Theme::mono(std::max(11, codePx(m_px))));
-    m_headingMarkFont = Theme::mono(std::max(11, m_px - 3));
     for (int i = 0; i < 6; ++i) {
         QFont f = m_mode == Live ? headingFont(m_px, i + 1) : Theme::mono(std::max(12, m_px - 2));
         if (m_mode != Live) f.setBold(true);
@@ -274,16 +273,14 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         int kind;
         int level;
         qreal hang;
-        qreal outdent;
         BlockInfo *info = nullptr;
         ~Watch() {
-            if (info && (int(info->kind) != kind || info->level != level || info->hang != hang || info->outdent != outdent))
+            if (info && (int(info->kind) != kind || info->level != level || info->hang != hang))
                 h->m_changed.insert(num);
         }
     };
     const auto *old = static_cast<BlockInfo *>(currentBlockUserData());
-    Watch watch{this, num, old ? int(old->kind) : int(BlockInfo::Text), old ? old->level : 0, old ? old->hang : 0.0,
-                old ? old->outdent : 0.0};
+    Watch watch{this, num, old ? int(old->kind) : int(BlockInfo::Text), old ? old->level : 0, old ? old->hang : 0.0};
     const bool oldFence = old && old->kind == BlockInfo::Fence;
     const QString oldLang = old ? old->lang : QString();
     auto *info = new BlockInfo;
@@ -354,7 +351,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     setCurrentBlockState(0);
     if (tableBlock(text, info, live, active, mono)) return;
     if (live && text.trimmed().isEmpty()) {
-        // Blank lines separate blocks; rendered, they are a gap, not a line.
+        // Blank lines separate blocks: a full, empty body line.
         info->kind = BlockInfo::Blank;
         return;
     }
@@ -460,16 +457,11 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         base.setForeground(info->level >= 6 ? k.ink2 : k.ink);
         setFormat(0, int(text.size()), base);
         from = int(m.capturedEnd());
-        if (live) {
-            // "## " keeps one small width shown or hidden and sits left of
-            // the text column, so revealing it never moves the heading.
-            QTextCharFormat mk = fontFormat(m_headingMarkFont);
-            mk.setForeground(active ? k.faint : QColor(Qt::transparent));
-            mk.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-            mk.setFontLetterSpacing(0);
-            setFormat(0, from, mk);
-            info->outdent = std::ceil(advance(mk, text.left(from)));
+        if (live && !active) {
+            // Rendered, the heading is its text alone.
+            hide(0, from);
         } else {
+            // Being edited, "## " is source at the heading's own size.
             QTextCharFormat mk = base;
             mk.setForeground(k.faint);
             setFormat(0, from, mk);

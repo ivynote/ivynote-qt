@@ -1,6 +1,7 @@
 #include "ui/markdownview.h"
 
 #include "ui/highlighter.h"
+#include "ui/imageviewer.h"
 #include "ui/remoteimages.h"
 #include "ui/theme.h"
 #include "core/i18n.h"
@@ -16,11 +17,14 @@
 #include <QFrame>
 #include <QPainter>
 #include <QPainterPath>
+#include <QCursor>
+#include <QMouseEvent>
 #include <QScrollBar>
 #include <QStyle>
 #include <QResizeEvent>
 #include <QTextBlock>
 #include <QTextCursor>
+#include <QTextFrame>
 #include <QTextTable>
 #include <QLocale>
 #include <cmath>
@@ -70,6 +74,12 @@ MarkdownView::MarkdownView(QWidget *parent) : QTextBrowser(parent) {
     m_refreshTimer.setInterval(16);
     connect(&m_refreshTimer, &QTimer::timeout, this, &MarkdownView::flushPendingAttachments);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &MarkdownView::loadVisibleImages);
+    m_zoomButton = new ImageZoomButton(viewport());
+    connect(m_zoomButton, &ImageZoomButton::zoomRequested, this, &MarkdownView::imageZoomRequested);
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        if (m_zoomButton->isVisible()) updateZoomButton(viewport()->mapFromGlobal(QCursor::pos()));
+    });
+    viewport()->setMouseTracking(true);
     restyle();
     connect(Theme::instance(), &Theme::changed, this, &MarkdownView::restyle);
     connect(RemoteImages::instance(), &RemoteImages::ready, this, [this](const QString &url) {
@@ -106,6 +116,7 @@ void MarkdownView::setColumnWidth(int maxWidth) {
     if (m_maxColumn == maxWidth) return;
     m_maxColumn = maxWidth;
     document()->setDocumentMargin(m_maxColumn > 0 ? 2 : 28);
+    applyTopInset();
     updateMargins();
     if (m_hasMarkdown) setMarkdown(m_markdown, m_options, m_title);
 }
@@ -120,6 +131,24 @@ void MarkdownView::updateMargins() {
         QTextBrowser::resizeEvent(&relayout);
     }
     emit columnChanged();
+}
+
+void MarkdownView::setTopInset(int px) {
+    px = std::max(0, px);
+    if (m_topInset == px) return;
+    const int delta = px - m_topInset;
+    m_topInset = px;
+    const int value = verticalScrollBar()->value();
+    applyTopInset();
+    if (value > 0) verticalScrollBar()->setValue(value + delta);
+}
+
+void MarkdownView::applyTopInset() {
+    QTextFrameFormat ff = document()->rootFrame()->frameFormat();
+    const qreal top = document()->documentMargin() + m_topInset;
+    if (ff.topMargin() == top) return;
+    ff.setTopMargin(top);
+    document()->rootFrame()->setFrameFormat(ff);
 }
 
 QRect MarkdownView::textColumn() const {
@@ -144,7 +173,8 @@ void MarkdownView::restyle() {
     const QString mono = Theme::mono(MarkdownHighlighter::codePx(m_px)).families().value(0, QStringLiteral("monospace"));
     auto c = [](const QColor &x) { return x.name(QColor::HexArgb); };
     auto n = [](qreal v) { return QString::number(qRound(v)); };
-    const qreal gap = px * 0.7; // a blank line in the editor
+    // A blank line in the editor is a full body line: the paragraph gap.
+    const qreal gap = px * m_lineHeight;
     static constexpr qreal kTop[] = {0.9, 0.8, 0.6, 0.45, 0.4, 0.4};
     QString css = QStringLiteral("body{color:%1;font-size:%2px;}").arg(k.ink.name(), n(px));
     css += QStringLiteral("p{margin-top:0px;margin-bottom:%1px;}").arg(n(gap));
@@ -312,6 +342,7 @@ void MarkdownView::setMarkdown(const QString &markdown, RenderOptions opts, cons
         cur.mergeBlockFormat(bf);
     }
     cur.endEditBlock();
+    applyTopInset();
     verticalScrollBar()->setValue(scroll);
     if (!m_waitingAttachments.isEmpty() || !m_waiting.isEmpty())
         QTimer::singleShot(0, this, &MarkdownView::loadVisibleImages);
@@ -524,4 +555,47 @@ QVariant MarkdownView::loadResource(int type, const QUrl &name) {
     }
     // Nothing else is fetched: no file access.
     return {};
+}
+
+QString MarkdownView::imageAt(const QPoint &pos, QRect *rect) const {
+    const QPointF off(horizontalScrollBar()->value(), verticalScrollBar()->value());
+    QString key;
+    QRectF area;
+    if (!imageview::imageAt(document(), QPointF(pos) + off, &key, &area)) return {};
+    if (rect) *rect = area.translated(-off).toAlignedRect();
+    return key;
+}
+
+void MarkdownView::updateZoomButton(const QPoint &pos) {
+    QRect area;
+    const QString id = viewport()->rect().contains(pos) ? imageAt(pos, &area) : QString();
+    m_zoomButton->showFor(id, area);
+}
+
+void MarkdownView::mousePressEvent(QMouseEvent *event) {
+    m_pressPos = event->pos();
+    QTextBrowser::mousePressEvent(event);
+}
+
+void MarkdownView::mouseMoveEvent(QMouseEvent *event) {
+    QTextBrowser::mouseMoveEvent(event);
+    if (!(event->buttons() & Qt::LeftButton)) {
+        updateZoomButton(event->pos());
+        if (m_zoomButton->isVisible()) viewport()->setCursor(Qt::PointingHandCursor);
+    }
+}
+
+void MarkdownView::mouseReleaseEvent(QMouseEvent *event) {
+    QTextBrowser::mouseReleaseEvent(event);
+    // A click on a picture (not a drag, not a link) opens it large.
+    if (event->button() == Qt::LeftButton && (event->pos() - m_pressPos).manhattanLength() < 4 && !textCursor().hasSelection() &&
+        anchorAt(event->pos()).isEmpty()) {
+        const QString id = imageAt(event->pos());
+        if (!id.isEmpty()) emit imageZoomRequested(id);
+    }
+}
+
+bool MarkdownView::viewportEvent(QEvent *event) {
+    if (event->type() == QEvent::Leave) m_zoomButton->showFor({}, {});
+    return QTextBrowser::viewportEvent(event);
 }
