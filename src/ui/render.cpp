@@ -744,75 +744,121 @@ struct DocBuilder {
         const qreal paraAfter = ctx.inList ? (ctx.listTight ? 0.0 : spec.list.itemGap.px(basePx)) : spec.paragraph.after.px(basePx);
         const qreal availW = std::max<qreal>(80.0, opts.columnWidth - ctx.baseLeft);
 
-        bool onlyImages = false;
-        int imgCount = 0;
-        const bool hasImg = paragraphHasImage(b.inlines, &onlyImages, &imgCount);
+        auto emitTextSegment = [&](const QList<ast::Inline> &inlines, QTextList *listToAttach, const QColor *mColor,
+                                   const RenderScene::TaskBox *tb) {
+            QTextBlockFormat bf;
+            bf.setTopMargin(consumeTopMargin(paraBefore));
+            bf.setBottomMargin(0);
+            bf.setLeftMargin(ctx.baseLeft);
+            bf.setAlignment(ctx.align);
+            bf.setLineHeight(basePx * baseLh, QTextBlockFormat::MinimumHeight);
 
-        // Multiple standalone images that don't fit on one row each get their own
-        // block with image.before / image.after spacing (matches CSS margin rhythm).
-        if (onlyImages && imgCount >= 1 && !attachList && !taskBox) {
-            qreal sumW = 0.0;
-            for (const ast::Inline &n : b.inlines) {
-                QString key;
-                if (n.type == ast::Inline::Type::Image && isImageRenderedAsImage(n, &key))
-                    sumW += computeImageBox(key, availW).width();
+            QTextCharFormat bcf;
+            const QFont blockFont = ctx.fontRole == render_tokens::FontRole::Serif ? quoteFont : baseFont;
+            bcf.setFont(blockFont, QTextCharFormat::FontPropertiesAll);
+            bcf.setForeground(mColor ? *mColor : ctx.textColor);
+            const QTextBlock blk = openTextBlock(bf, bcf);
+            if (listToAttach) listToAttach->add(blk);
+            if (range) recordRange(*range, blk.blockNumber());
+            if (tb && scene) {
+                RenderScene::TaskBox copy = *tb;
+                copy.blockNumber = blk.blockNumber();
+                scene->taskBoxes.insert(blk.blockNumber(), copy);
             }
-            if (imgCount == 1 || sumW > availW) {
-                const qreal imgBefore = std::max(paraBefore, spec.image.before.px(basePx));
-                const qreal imgAfter = std::max(paraAfter, spec.image.after.px(basePx));
-                InlineStyle st;
-                st.fontRole = ctx.fontRole;
-                st.px = basePx;
-                st.color = ctx.textColor;
-                for (const ast::Inline &n : b.inlines) {
-                    if (n.type != ast::Inline::Type::Image) continue;
-                    QTextBlockFormat bf;
-                    bf.setTopMargin(consumeTopMargin(imgBefore));
-                    bf.setBottomMargin(0);
-                    bf.setLeftMargin(ctx.baseLeft);
-                    bf.setAlignment(ctx.align);
-                    bf.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
-                    QTextCharFormat bcf;
-                    bcf.setFont(baseFont, QTextCharFormat::FontPropertiesAll);
-                    const QTextBlock blk = openTextBlock(bf, bcf);
-                    if (range) recordRange(*range, blk.blockNumber());
-                    insertImageInline(n, st, availW);
-                    pushAfter(imgAfter);
-                }
+
+            InlineStyle st;
+            st.fontRole = ctx.fontRole;
+            st.px = basePx;
+            st.color = ctx.inDoneTask ? spec.task.doneColor.resolve(pal) : ctx.textColor;
+            st.strike = ctx.inDoneTask && spec.task.doneStrike;
+            emitInlines(inlines, st, ctx.inDoneTask, availW);
+            pushAfter(paraAfter);
+        };
+
+        // Spec §5.8: images are block-level — each image occupies its own
+        // left-aligned block with image.before / image.after margin collapse,
+        // and text before or after an image gets its own line.
+        const bool hasImg = paragraphHasImage(b.inlines);
+        if (!hasImg) {
+            emitTextSegment(b.inlines, attachList, markerColor, taskBox);
+            return;
+        }
+
+        const qreal imgBefore = spec.image.before.px(basePx);
+        const qreal imgAfter = spec.image.after.px(basePx);
+        auto hasNonSpace = [](const QList<ast::Inline> &nodes) {
+            for (const ast::Inline &n : nodes) {
+                if (n.type != ast::Inline::Type::Text || !n.text.trimmed().isEmpty()) return true;
+            }
+            return false;
+        };
+
+        bool firstPart = true;
+        QList<ast::Inline> textRun;
+        auto flushTextRun = [&] {
+            if (!hasNonSpace(textRun)) {
+                textRun.clear();
                 return;
             }
+            // Trim whitespace adjacent to a split block image.
+            while (!textRun.isEmpty() && textRun.front().type == ast::Inline::Type::Text) {
+                QString t = textRun.front().text;
+                while (!t.isEmpty() && t.front().isSpace()) t.remove(0, 1);
+                if (t.isEmpty()) textRun.removeFirst();
+                else {
+                    textRun.front().text = t;
+                    break;
+                }
+            }
+            while (!textRun.isEmpty() && textRun.back().type == ast::Inline::Type::Text) {
+                QString t = textRun.back().text;
+                while (!t.isEmpty() && t.back().isSpace()) t.chop(1);
+                if (t.isEmpty()) textRun.removeLast();
+                else {
+                    textRun.back().text = t;
+                    break;
+                }
+            }
+            if (!textRun.isEmpty()) {
+                emitTextSegment(textRun, firstPart ? attachList : nullptr, firstPart ? markerColor : nullptr, firstPart ? taskBox : nullptr);
+                firstPart = false;
+            }
+            textRun.clear();
+        };
+
+        InlineStyle imgSt;
+        imgSt.fontRole = ctx.fontRole;
+        imgSt.px = basePx;
+        imgSt.color = ctx.textColor;
+
+        for (const ast::Inline &n : b.inlines) {
+            if (n.type == ast::Inline::Type::Image && isImageRenderedAsImage(n)) {
+                flushTextRun();
+                QTextBlockFormat bf;
+                bf.setTopMargin(consumeTopMargin(imgBefore));
+                bf.setBottomMargin(0);
+                bf.setLeftMargin(ctx.baseLeft);
+                bf.setAlignment(Qt::AlignLeft);
+                bf.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+                QTextCharFormat bcf;
+                bcf.setFont(baseFont, QTextCharFormat::FontPropertiesAll);
+                bcf.setForeground(firstPart && markerColor ? *markerColor : ctx.textColor);
+                const QTextBlock blk = openTextBlock(bf, bcf);
+                if (firstPart && attachList) attachList->add(blk);
+                if (range) recordRange(*range, blk.blockNumber());
+                if (firstPart && taskBox && scene) {
+                    RenderScene::TaskBox copy = *taskBox;
+                    copy.blockNumber = blk.blockNumber();
+                    scene->taskBoxes.insert(blk.blockNumber(), copy);
+                }
+                insertImageInline(n, imgSt, availW);
+                pushAfter(imgAfter);
+                firstPart = false;
+            } else {
+                textRun.append(n);
+            }
         }
-
-        const qreal effBefore = hasImg ? std::max(paraBefore, spec.image.before.px(basePx)) : paraBefore;
-        const qreal effAfter = hasImg ? std::max(paraAfter, spec.image.after.px(basePx)) : paraAfter;
-
-        QTextBlockFormat bf;
-        bf.setTopMargin(consumeTopMargin(effBefore));
-        bf.setBottomMargin(0);
-        bf.setLeftMargin(ctx.baseLeft);
-        bf.setAlignment(ctx.align);
-        bf.setLineHeight(basePx * baseLh, QTextBlockFormat::MinimumHeight);
-
-        QTextCharFormat bcf;
-        const QFont blockFont = ctx.fontRole == render_tokens::FontRole::Serif ? quoteFont : baseFont;
-        bcf.setFont(blockFont, QTextCharFormat::FontPropertiesAll);
-        bcf.setForeground(markerColor ? *markerColor : ctx.textColor);
-        const QTextBlock blk = openTextBlock(bf, bcf);
-        if (attachList) attachList->add(blk);
-        if (range) recordRange(*range, blk.blockNumber());
-        if (taskBox && scene) {
-            RenderScene::TaskBox tb = *taskBox;
-            tb.blockNumber = blk.blockNumber();
-            scene->taskBoxes.insert(blk.blockNumber(), tb);
-        }
-
-        InlineStyle st;
-        st.fontRole = ctx.fontRole;
-        st.px = basePx;
-        st.color = ctx.inDoneTask ? spec.task.doneColor.resolve(pal) : ctx.textColor;
-        st.strike = ctx.inDoneTask && spec.task.doneStrike;
-        emitInlines(b.inlines, st, ctx.inDoneTask, availW);
-        pushAfter(effAfter);
+        flushTextRun();
     }
 
     void emitRule(const Context &ctx, Range *range) {
@@ -1030,7 +1076,7 @@ struct DocBuilder {
         const qreal extraSide = std::max(0.0, padX - padY);
         const qreal col0W = extraSide + maxKeyW + keyGap;
 
-        const qreal topGap = consumeTopMargin(0.0);
+        const qreal topGap = consumeTopMargin(PR.before.px(px));
         if (atFreshBlock) collapseCurrentEmptyBlock();
         QTextFrameFormat ff;
         ff.setTopMargin(topGap);
@@ -1096,7 +1142,7 @@ struct DocBuilder {
         cur.setPosition(outer->lastPosition() + 1);
         atFreshBlock = true;
         lastFrame = outer;
-        pushAfter(0.0);
+        pushAfter(PR.after.px(px));
     }
 
     void emitBlockquote(const ast::Block &b, const Context &ctx, Range *parentRange) {

@@ -436,6 +436,8 @@ function(emit_prose out_var struct_name var_name)
     endforeach()
 
     # properties
+    json_req(pr_before prose properties before)
+    json_req(pr_after prose properties after)
     json_req(pr_size prose properties size)
     json_req(pr_bg prose properties background)
     json_req(pr_rad prose properties radius)
@@ -445,6 +447,8 @@ function(emit_prose out_var struct_name var_name)
     json_req(pr_kmw prose properties keyMinWidth)
     json_req(pr_kc prose properties keyColor)
     json_req(pr_kg prose properties keyGap)
+    length_expr(pr_before_e "${pr_before}")
+    length_expr(pr_after_e "${pr_after}")
     length_expr(pr_size_e "${pr_size}")
     color_ref_expr(pr_bg_e "${pr_bg}")
     length_expr(pr_rad_e "${pr_rad}")
@@ -483,7 +487,7 @@ ${h_body}
     MarkSpec{${m_bg_e}, ${m_rad_e}, ${m_px_e}},
     FileCardSpec{${fc_size_e}, ${fc_bg_e}, ${fc_color_e}, ${fc_rad_e}, ${fc_px_e}, ${fc_py_e}, ${fc_gap_e}, ${fc_before_e}, ${fc_after_e}},
     DueSpec{${d_size_e}, ${d_lh}, ${d_px_e}, ${d_ml_e}, ${d_rad_e}, ${due_normal_e}, ${due_today_e}, ${due_over_e}, ${due_repeat_e}, ${due_done_e}},
-    PropertiesSpec{${pr_size_e}, ${pr_bg_e}, ${pr_rad_e}, ${pr_px_e}, ${pr_py_e}, ${pr_rg_e}, ${pr_kmw_e}, ${pr_kc_e}, ${pr_kg_e}},
+    PropertiesSpec{${pr_before_e}, ${pr_after_e}, ${pr_size_e}, ${pr_bg_e}, ${pr_rad_e}, ${pr_px_e}, ${pr_py_e}, ${pr_rg_e}, ${pr_kmw_e}, ${pr_kc_e}, ${pr_kg_e}},
     NoticeSpec{${n_size_e}, ${n_color_e}},
     ${sel_color_e}
 };")
@@ -767,6 +771,8 @@ struct DueSpec {
 };
 
 struct PropertiesSpec {
+    Length before;
+    Length after;
     Length size;
     ColorRef background;
     Length radius;

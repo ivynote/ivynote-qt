@@ -70,7 +70,7 @@ doc        { type:"doc", version:1, locked?:true, properties?:[{key,value}], chi
 | `note` | `ivy://note/<id>`，带 `id` | 打开笔记 |
 | `res` | `ivy://res/<id>`，带 `id` | 文件卡片，打开附件 |
 | `other` | 相对地址、`#片段` | 片段跳到本文标题，其余忽略 |
-| `unsafe` | 其他任何协议（如 `javascript:`） | 只画文字，不可点 |
+| `unsafe` | 其他任何协议（如 `javascript:`） | 只画文字（正文样式，不画成链接），不可点 |
 
 ### 2.4 规范化规则
 
@@ -164,6 +164,7 @@ doc        { type:"doc", version:1, locked?:true, properties?:[{key,value}], chi
 
 ### 5.8 图片与附件
 
+- 图片是块级的：总是独占一行，左对齐；同一段落里的多张图片上下排列，图片前后的文字各自成行，间距按 `before`/`after` 与相邻块折叠。
 - 图片只缩小不放大：宽度不超过正文宽度，高度不超过 `maxHeight`，保持比例，圆角 `radius`。
 - 加载中或失败时显示高 `placeholderHeight`、颜色 `placeholder` 的占位块；失败时在占位块上显示提示，并支持重试。
 - `image.res`：附件类型由宿主查询。`image` 类型画图片；`video`/`audio` 是 L1（见第 6 节）；`file` 类型和 `link.kind=res` 画成文件卡片：📎 加文件名，样式见 `fileCard`。
@@ -175,7 +176,7 @@ doc        { type:"doc", version:1, locked?:true, properties?:[{key,value}], chi
 
 ### 5.10 属性块与提示
 
-- `properties`：圆角背景卡片，每行“键 值”，键的颜色为 `keyColor`，最小宽度 `keyMinWidth`。
+- `properties`：圆角背景卡片，上下间距 `before`/`after`（为 0，与后面的块间距只取后者的 `before`），每行“键 值”，键的颜色为 `keyColor`，最小宽度 `keyMinWidth`。
 - `locked` 文档只显示一行提示（`notice` 样式）：“🔒 这篇笔记已用密码保护。”，解锁流程由各端的笔记页负责。
 
 ## 6. 能力分级
@@ -205,7 +206,7 @@ doc        { type:"doc", version:1, locked?:true, properties?:[{key,value}], chi
 | | Web | Qt | Apple |
 |---|---|---|---|
 | 解析 | marked（参考实现） | md4c 事件流 → AST | swift-markdown（cmark-gfm）→ AST |
-| 绘制 | 生成的 CSS | 由 AST 直接构建 `QTextDocument`（`QTextBlockFormat` 的边距和固定行高，`QTextFrame` 画代码块，`QTextTable` 画表格），竖线、复选框、胶囊用自绘 | macOS：`NSAttributedString` + TextKit 2（`NSTextList`、`NSTextTable`）；iOS：TextKit 2，表格用附件视图 |
+| 绘制 | 生成的 CSS | 由 AST 直接构建 `QTextDocument`（`QTextBlockFormat` 的边距和固定行高，`QTextFrame` 画代码块，`QTextTable` 画表格），竖线、复选框、胶囊用自绘 | `NSAttributedString` + TextKit 2，自定义布局片段画竖线、卡片和复选框；表格在 macOS 和 iOS 上都用附件视图（TextKit 2 不排 `NSTextTable`，用到它会退回 TextKit 1） |
 | tokens | 生成到 `app.css` | 构建时由 `tokens.json` 生成头文件 | 构建时由 `tokens.json` 生成 Swift 常量 |
 
 可以接受的差异：字形和抗锯齿、中文标点挤压、表格自动列宽的细节、行高中多余空间的上下分配（偏差 ≤ 2 px）。

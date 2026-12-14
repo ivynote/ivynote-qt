@@ -1939,6 +1939,23 @@ private slots:
         QCOMPARE(scaledImageSize(QSize(1360, 400), 680, 420), QSize(680, 200));
         QCOMPARE(scaledImageSize(QSize(600, 1000), 680, 400), QSize(240, 400));
 
+        // Spec §5.8: images are block-level even when mixed with text or other small images.
+        {
+            MarkdownView iv;
+            iv.resize(776, 600);
+            QImage small(100, 60, QImage::Format_RGB32);
+            small.fill(Qt::darkGreen);
+            iv.image = [small](const QString &) { return small; };
+            iv.cachedImage = iv.image;
+            iv.setMarkdown(QStringLiteral("before ![a](ivy://res/abcdefgh12) ![b](ivy://res/abcdefgh34) after"), opts);
+            QCOMPARE(iv.document()->blockCount(), 4);
+            QCOMPARE(iv.document()->findBlockByNumber(0).text(), QStringLiteral("before"));
+            QCOMPARE(iv.document()->findBlockByNumber(1).blockFormat().topMargin(), 20.0);
+            QCOMPARE(iv.document()->findBlockByNumber(2).blockFormat().topMargin(), 20.0);
+            QCOMPARE(iv.document()->findBlockByNumber(3).text(), QStringLiteral("after"));
+            QCOMPARE(iv.document()->findBlockByNumber(3).blockFormat().topMargin(), 20.0);
+        }
+
         // Clicking an interactive checkbox flips visual state immediately and emits ivy-task:0.
         QSignalSpy anchorSpy(&v, &QTextBrowser::anchorClicked);
         int task0Block = -1;
