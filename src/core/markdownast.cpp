@@ -229,6 +229,16 @@ QList<Inline> extractDues(const QList<Inline> &nodes) {
     return out;
 }
 
+template <typename T>
+bool mdSpanIsAutolink(const T *d) {
+    if constexpr (requires(const T *p) { p->is_autolink; }) {
+        return d && d->is_autolink != 0;
+    } else {
+        Q_UNUSED(d);
+        return false;
+    }
+}
+
 Align fromMdAlign(MD_ALIGN a) {
     switch (a) {
     case MD_ALIGN_LEFT: return Align::Left;
@@ -563,9 +573,7 @@ struct Builder {
                 if (srcBuf && d->href.text >= srcBuf && d->href.text <= srcBuf + srcSize) {
                     hrefPtr = d->href.text;
                     const bool angled = d->href.text > srcBuf && d->href.text[-1] == '<';
-                    if constexpr (requires { d->is_autolink; }) {
-                        if (d->is_autolink) permissive = !angled;
-                    }
+                    if (mdSpanIsAutolink(d)) permissive = !angled;
                 }
             }
             n.linkKind = classifyLink(n.href, &n.id);
