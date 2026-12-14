@@ -43,6 +43,8 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QFontInfo>
+#include <QGlyphRun>
 #include <QClipboard>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -2022,6 +2024,41 @@ private slots:
             }
             QVERIFY(sawItalicHeading);
             QCOMPARE(headingPx, qRound(20.0 * 1.6));
+
+            // Serif headings (h1-h3) and blockquotes resolve token weights for both Latin and CJK.
+            tv.setBaseSize(16);
+            tv.setMarkdown(QStringLiteral("# 常青笔记\n\n## Second level\n\n### Third level\n\n> A quote. 中文引用\n"), opts);
+            QCoreApplication::processEvents();
+            QImage shot(tv.viewport()->size(), QImage::Format_ARGB32_Premultiplied);
+            tv.viewport()->render(&shot);
+            const QTextBlock h1Blk = tv.document()->findBlockByNumber(0);
+            const QTextBlock h2Blk = tv.document()->findBlockByNumber(1);
+            const QTextBlock h3Blk = tv.document()->findBlockByNumber(2);
+            const QTextBlock qBlk = tv.document()->findBlockByNumber(3);
+            const QFontInfo h2Info(h2Blk.begin().fragment().charFormat().font().resolve(tv.document()->defaultFont()));
+            QVERIFY2(h2Info.weight() >= QFont::DemiBold, qPrintable(QStringLiteral("h2 resolved weight=%1 family=%2 style=%3")
+                                                                        .arg(int(h2Info.weight())).arg(h2Info.family(), h2Info.styleName())));
+            const QFontInfo h3Info(h3Blk.begin().fragment().charFormat().font().resolve(tv.document()->defaultFont()));
+            QVERIFY(h3Info.weight() >= QFont::DemiBold);
+            const QFontInfo quoteInfo(qBlk.begin().fragment().charFormat().font().resolve(tv.document()->defaultFont()));
+            QCOMPARE(quoteInfo.weight(), QFont::Normal);
+            // Also verify actual shaped glyph runs carry SemiBold/Bold on CJK H1 & Latin H2, and Regular on quote.
+            auto checkGlyphRuns = [](const QTextBlock &blk, int minWeight, int maxWeight) {
+                const QTextLayout *tl = blk.layout();
+                QVERIFY(tl && tl->lineCount() > 0);
+                const auto runs = tl->lineAt(0).glyphRuns();
+                QVERIFY(!runs.isEmpty());
+                for (const QGlyphRun &gr : runs) {
+                    const int w = int(gr.rawFont().weight());
+                    QVERIFY2(w >= minWeight && w <= maxWeight,
+                             qPrintable(QStringLiteral("block '%1' run family=%2 style=%3 weight=%4")
+                                            .arg(blk.text(), gr.rawFont().familyName(), gr.rawFont().styleName()).arg(w)));
+                }
+            };
+            checkGlyphRuns(h1Blk, QFont::DemiBold, QFont::Bold);
+            checkGlyphRuns(h2Blk, QFont::DemiBold, QFont::Bold);
+            checkGlyphRuns(h3Blk, QFont::DemiBold, QFont::Bold);
+            checkGlyphRuns(qBlk, QFont::Normal, QFont::Normal);
         }
 
         // Scroll position is preserved across theme switch and text update.

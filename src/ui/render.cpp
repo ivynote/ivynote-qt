@@ -25,21 +25,50 @@
 
 namespace {
 
-// Preserves the full fallback chain from tokens.json in exact order so Qt +
-// fontconfig match both Latin and CJK faces per family (spec §4.3).
+bool isCjkFontName(const QString &name) {
+    return name.contains(QLatin1String("CJK"), Qt::CaseInsensitive) ||
+           name.contains(QLatin1String(" SC"), Qt::CaseInsensitive) ||
+           name.contains(QLatin1String(" GB"), Qt::CaseInsensitive) ||
+           name.contains(QLatin1String("Song"), Qt::CaseInsensitive) ||
+           name.contains(QLatin1String("YaHei"), Qt::CaseInsensitive) ||
+           name.contains(QLatin1String("PingFang"), Qt::CaseInsensitive) ||
+           name.contains(QLatin1String("Hiragino"), Qt::CaseInsensitive);
+}
+
+// Preserves the full fallback chain from tokens.json so Qt + fontconfig match
+// both Latin and CJK faces per family (spec §4.3).
+// When `preferLatinBeforeCjk` is true (serif), Latin serif faces (including
+// Georgia and Noto Serif) stay ahead of CJK serif faces so CJK faces with light
+// embedded Latin strokes / no true italic do not hijack Latin headings.
 template <size_t N>
-QStringList fullFontStack(const std::array<const char *, N> &stack) {
-    QStringList out;
-    out.reserve(qsizetype(N));
+QStringList fullFontStack(const std::array<const char *, N> &stack, bool preferLatinBeforeCjk = false,
+                          const QString &linuxLatinFallback = {}) {
+    QStringList latin, cjk, generic;
     for (const char *raw : stack) {
         const QString name = QString::fromUtf8(raw);
         if (name == QLatin1String("-apple-system") || name == QLatin1String("BlinkMacSystemFont") ||
             name == QLatin1String("ui-monospace")) {
             continue;
         }
-        out << name;
+        if (!preferLatinBeforeCjk) {
+            latin << name;
+            continue;
+        }
+        if (name == QLatin1String("serif") || name == QLatin1String("sans-serif") || name == QLatin1String("monospace")) {
+            generic << name;
+        } else if (isCjkFontName(name)) {
+            cjk << name;
+        } else {
+            if (!linuxLatinFallback.isEmpty() && name == QLatin1String("Georgia") && !latin.contains(linuxLatinFallback)) {
+                latin << linuxLatinFallback;
+            }
+            latin << name;
+        }
     }
-    return out;
+    if (preferLatinBeforeCjk && !linuxLatinFallback.isEmpty() && !latin.contains(linuxLatinFallback)) {
+        latin << linuxLatinFallback;
+    }
+    return latin + cjk + generic;
 }
 
 class InlineObjectHandler : public QObject, public QTextObjectInterface {
@@ -1594,7 +1623,7 @@ void ensureInlineObjectHandler(QTextDocument *doc) {
 
 QFont proseFontForRole(render_tokens::FontRole role, qreal px, int weight, qreal letterSpacing) {
     static const QStringList sansFamilies = fullFontStack(render_tokens::kFontSans);
-    static const QStringList serifFamilies = fullFontStack(render_tokens::kFontSerif);
+    static const QStringList serifFamilies = fullFontStack(render_tokens::kFontSerif, true, QStringLiteral("Noto Serif"));
     static const QStringList monoFamilies = fullFontStack(render_tokens::kFontMono);
     QFont f;
     switch (role) {
