@@ -1,4 +1,5 @@
 #include "ui/theme.h"
+#include "ui/render.h"
 
 #include <QApplication>
 #include <QFontDatabase>
@@ -12,31 +13,55 @@
 
 namespace {
 
-// Tokens from the web client's app.css: neutral whites and charcoals with
-// ivy as the accent.
-Tokens lightTokens() {
-    return {QColor(247, 248, 249), QColor(255, 255, 255), QColor(241, 243, 245), QColor(28, 31, 34), QColor(70, 75, 80),
-            QColor(112, 118, 124), QColor(160, 166, 172), QColor(230, 233, 236), QColor(234, 237, 240),
-            QColor(40, 122, 82), QColor(31, 104, 69), QColor(229, 243, 235), QColor(27, 92, 60),
-            QColor(190, 134, 48), QColor(110, 78, 26), QColor(252, 244, 228), QColor(176, 62, 54), QColor(252, 235, 233),
-            QColor(74, 142, 104), QColor(244, 246, 248), QColor(255, 255, 255)};
-}
+// Tokens from spec/render/tokens.json (generated into render_tokens.h):
+// neutral whites and charcoals with ivy as the accent.
+Tokens tokensFromSpec(bool dark) {
+    const render_tokens::Palette &p = dark ? render_tokens::kDark : render_tokens::kLight;
+    Tokens t;
+    t.canvas = p.canvas.color();
+    t.surface = p.surface.color();
+    t.sunken = p.sunken.color();
+    t.ink = p.ink.color();
+    t.ink2 = p.ink2.color();
+    t.muted = p.muted.color();
+    t.faint = p.faint.color();
+    t.line = p.line.color();
+    t.hover = p.hover.color();
+    t.ivy = p.ivy.color();
+    t.ivyHover = p.ivyHover.color();
+    t.ivySoft = p.ivySoft.color();
+    t.ivyInk = p.ivyInk.color();
+    t.warn = p.warn.color();
+    t.warnInk = p.warnInk.color();
+    t.warnSoft = p.warnSoft.color();
+    t.danger = p.danger.color();
+    t.dangerSoft = p.dangerSoft.color();
+    t.ok = p.ok.color();
+    t.codeBg = p.codeBg.color();
+    t.onIvy = p.onIvy.color();
 
-Tokens darkTokens() {
-    return {QColor(16, 18, 20), QColor(25, 27, 30), QColor(34, 37, 41), QColor(232, 235, 238), QColor(190, 195, 200),
-            QColor(138, 144, 150), QColor(96, 101, 107), QColor(44, 48, 52), QColor(38, 41, 45),
-            QColor(86, 180, 130), QColor(110, 196, 150), QColor(28, 50, 39), QColor(150, 224, 182),
-            QColor(214, 170, 98), QColor(232, 205, 158), QColor(48, 40, 26), QColor(226, 128, 116), QColor(58, 33, 31),
-            QColor(124, 190, 150), QColor(31, 34, 38), QColor(10, 28, 18)};
-}
-
-// Family stacks from the guide, narrowed to what the platform has.
-QStringList available(const QStringList &wanted) {
-    const QStringList have = QFontDatabase::families();
-    QStringList out;
-    for (const QString &f : wanted)
-        if (have.contains(f, Qt::CaseInsensitive)) out << f;
-    return out;
+    const render_tokens::ProseSpec &prose = render_tokens::kProse;
+    t.codeInline = prose.inlineCode.background.resolve(p);
+    t.mark = prose.mark.background.resolve(p);
+    t.quoteBar = prose.blockquote.barColor.resolve(p);
+    t.tableHead = prose.table.headBackground.resolve(p);
+    t.tableLine = prose.table.borderColor.resolve(p);
+    if (dark) {
+        t.synKeyword = QColor(198, 160, 246);
+        t.synType = QColor(130, 190, 236);
+        t.synString = QColor(152, 204, 150);
+        t.synNumber = QColor(232, 180, 120);
+        t.synComment = QColor(118, 125, 133);
+        t.synFunction = QColor(122, 206, 214);
+    } else {
+        t.synKeyword = QColor(138, 63, 168);
+        t.synType = QColor(30, 100, 168);
+        t.synString = QColor(36, 122, 66);
+        t.synNumber = QColor(176, 92, 20);
+        t.synComment = QColor(140, 147, 154);
+        t.synFunction = QColor(22, 110, 128);
+    }
+    return t;
 }
 
 } // namespace
@@ -70,37 +95,7 @@ void Theme::apply() {
     if (m_mode == System) hints->unsetColorScheme();
     else hints->setColorScheme(m_mode == Dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
     m_dark = m_mode == Dark || (m_mode == System && systemDark());
-    m_tokens = m_dark ? darkTokens() : lightTokens();
-    {
-        // One set of content colors for the live editor and the preview, so
-        // a line looks the same rendered in either.
-        Tokens &w = m_tokens;
-        if (m_dark) {
-            w.codeInline = QColor(44, 48, 53);
-            w.mark = QColor(214, 170, 98, 70);
-            w.quoteBar = QColor(86, 180, 130, 130);
-            w.tableHead = QColor(31, 34, 38);
-            w.tableLine = QColor(52, 57, 62);
-            w.synKeyword = QColor(198, 160, 246);
-            w.synType = QColor(130, 190, 236);
-            w.synString = QColor(152, 204, 150);
-            w.synNumber = QColor(232, 180, 120);
-            w.synComment = QColor(118, 125, 133);
-            w.synFunction = QColor(122, 206, 214);
-        } else {
-            w.codeInline = QColor(239, 241, 243);
-            w.mark = QColor(255, 214, 102, 110);
-            w.quoteBar = QColor(40, 122, 82, 110);
-            w.tableHead = QColor(246, 247, 249);
-            w.tableLine = QColor(226, 229, 233);
-            w.synKeyword = QColor(138, 63, 168);
-            w.synType = QColor(30, 100, 168);
-            w.synString = QColor(36, 122, 66);
-            w.synNumber = QColor(176, 92, 20);
-            w.synComment = QColor(140, 147, 154);
-            w.synFunction = QColor(22, 110, 128);
-        }
-    }
+    m_tokens = tokensFromSpec(m_dark);
     const Tokens &k = m_tokens;
 
     QPalette p;
@@ -187,40 +182,21 @@ QString Theme::styleSheet() {
 
 QFont Theme::uiFont(qreal px, int weight) {
     QFont f = QApplication::font();
-    f.setPixelSize(qRound(px));
+    f.setPixelSize(std::max(1, qRound(px)));
     f.setWeight(QFont::Weight(weight));
     return f;
 }
 
 QFont Theme::serif(qreal px, int weight) {
-    static const QStringList families = [] {
-        QStringList l = available({"Iowan Old Style", "Charter", "Source Serif 4", "Source Serif Pro", "Noto Serif",
-                                   "Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong",
-                                   "SimSun", "Georgia"});
-        l << QStringLiteral("serif");
-        return l;
-    }();
-    QFont f;
-    f.setFamilies(families);
-    f.setStyleHint(QFont::Serif);
-    f.setPixelSize(qRound(px));
-    f.setWeight(QFont::Weight(weight));
-    return f;
+    return proseFont(render_tokens::FontRole::Serif, px, weight);
 }
 
 QFont Theme::mono(qreal px) {
-    static const QStringList families = [] {
-        QStringList l = available({"SF Mono", "JetBrains Mono", "Cascadia Mono", "Cascadia Code", "Fira Code",
-                                   "Source Code Pro", "Menlo", "Consolas", "DejaVu Sans Mono"});
-        l << QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
-        return l;
-    }();
-    QFont f;
-    f.setFamilies(families);
-    f.setStyleHint(QFont::Monospace);
-    f.setFixedPitch(true);
-    f.setPixelSize(qRound(px));
-    return f;
+    return proseFont(render_tokens::FontRole::Mono, px, QFont::Normal);
+}
+
+QFont Theme::proseFont(render_tokens::FontRole role, qreal px, int weight) {
+    return proseFontForRole(role, px, weight);
 }
 
 QColor Theme::tagColor(const QString &name, const QString &color) {

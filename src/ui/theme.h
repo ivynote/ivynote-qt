@@ -2,6 +2,8 @@
 // these tokens give it Ivynote's warm neutrals and the ivy accent.
 #pragma once
 
+#include "render_tokens.h"
+
 #include <QColor>
 #include <QEasingCurve>
 #include <QFont>
@@ -34,6 +36,7 @@ public:
     static QFont uiFont(qreal px, int weight = QFont::Normal);
     static QFont serif(qreal px, int weight = QFont::DemiBold);
     static QFont mono(qreal px);
+    static QFont proseFont(render_tokens::FontRole role, qreal px, int weight = QFont::Normal);
     static QColor tagColor(const QString &name, const QString &color);
     static QColor alpha(const QColor &c, qreal a);
     static bool reducedMotion();

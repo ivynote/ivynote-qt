@@ -73,14 +73,14 @@ public:
     void setTypography(int px, qreal letterSpacing, qreal bodyLineFactor, qreal codeLineFactor);
     int fontSize() const { return m_px; }
     qreal letterSpacing() const { return m_letterSpacing; }
-    // Typography shared with the preview: heading sizes relative to the body.
+    // Typography shared with the preview (from render_tokens.h).
     static qreal headingScale(int level);
     static QFont headingFont(qreal bodyPx, int level);
-    static int tablePx(int bodyPx) { return std::max(11, bodyPx - 1); }
+    static int tablePx(int bodyPx);
     // A table cell's inline Markdown, laid out (bold, code, links…). Cached;
     // the pointer is valid until the next call.
     static QTextDocument *tableCellDocument(const QString &cell, int px, bool header, qreal letterSpacing);
-    static int codePx(int bodyPx) { return std::max(12, qRound(bodyPx * 0.88)); }
+    static int codePx(int bodyPx);
     // Which blocks show their source (the cursor's lines).
     void setActive(int first, int last);
     int activeFirst() const { return m_first; }

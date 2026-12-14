@@ -583,7 +583,7 @@ QString separateTables(const QString &body) {
     bool table = false;
     for (qsizetype i = 0; i < lines.size(); ++i) {
         const QString &line = lines[i];
-        if (advanceFence(line, fence)) {
+        if ((line.contains(u'`') || line.contains(u'~')) && advanceFence(line, fence)) {
             table = false;
         }
         if (!fence) {
