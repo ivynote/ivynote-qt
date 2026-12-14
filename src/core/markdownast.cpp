@@ -267,6 +267,7 @@ struct Builder {
         QString wikiTarget;
         bool wikiHasPipe = false;
         QString wikiLabel;
+        const MD_CHAR *linkHrefPtr = nullptr;
         bool permissiveAutolink = false;
     };
     QList<SpanFrame> spans;
@@ -555,16 +556,20 @@ struct Builder {
             Inline n;
             n.type = Inline::Type::Link;
             bool permissive = false;
+            const MD_CHAR *hrefPtr = nullptr;
             if (d) {
                 n.href = decodeAttr(d->href);
                 n.title = decodeAttr(d->title);
-                if (d->is_autolink && srcBuf && d->href.text >= srcBuf && d->href.text <= srcBuf + srcSize) {
+                if (srcBuf && d->href.text >= srcBuf && d->href.text <= srcBuf + srcSize) {
+                    hrefPtr = d->href.text;
                     const bool angled = d->href.text > srcBuf && d->href.text[-1] == '<';
-                    permissive = !angled;
+                    if constexpr (requires { d->is_autolink; }) {
+                        if (d->is_autolink) permissive = !angled;
+                    }
                 }
             }
             n.linkKind = classifyLink(n.href, &n.id);
-            spans.append(SpanFrame{.kind = SpanKind::Link, .node = std::move(n), .permissiveAutolink = permissive});
+            spans.append(SpanFrame{.kind = SpanKind::Link, .node = std::move(n), .linkHrefPtr = hrefPtr, .permissiveAutolink = permissive});
             break;
         }
         case MD_SPAN_IMG: {
@@ -683,6 +688,11 @@ struct Builder {
         if (!out) return 0;
         switch (type) {
         case MD_TEXT_NORMAL: {
+            if (!spans.isEmpty() && spans.back().kind == SpanKind::Link && !spans.back().permissiveAutolink &&
+                spans.back().linkHrefPtr && spans.back().linkHrefPtr == data) {
+                const bool angled = srcBuf && data > srcBuf && data[-1] == '<';
+                if (!angled) spans.back().permissiveAutolink = true;
+            }
             if (size == 1 && data[0] == '=' && srcBuf && data > srcBuf && data < srcBuf + srcSize && data[-1] == '\\') {
                 out->append(Inline{.type = Inline::Type::Text, .text = QString(kEscapedEqSentinel)});
             } else {

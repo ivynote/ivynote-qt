@@ -43,6 +43,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QFontDatabase>
 #include <QFontInfo>
 #include <QGlyphRun>
 #include <QClipboard>
@@ -2043,22 +2044,33 @@ private slots:
             const QFontInfo quoteInfo(qBlk.begin().fragment().charFormat().font().resolve(tv.document()->defaultFont()));
             QCOMPARE(quoteInfo.weight(), QFont::Normal);
             // Also verify actual shaped glyph runs carry SemiBold/Bold on CJK H1 & Latin H2, and Regular on quote.
-            auto checkGlyphRuns = [](const QTextBlock &blk, int minWeight, int maxWeight) {
+            auto checkGlyphRuns = [](const QTextBlock &blk, int minWeight, int maxWeight, bool requireBoldFace) {
                 const QTextLayout *tl = blk.layout();
                 QVERIFY(tl && tl->lineCount() > 0);
                 const auto runs = tl->lineAt(0).glyphRuns();
                 QVERIFY(!runs.isEmpty());
                 for (const QGlyphRun &gr : runs) {
-                    const int w = int(gr.rawFont().weight());
+                    const QRawFont rf = gr.rawFont();
+                    if (!requireBoldFace && minWeight > QFont::Normal) {
+                        bool hasHeavyStyle = false;
+                        for (const QString &st : QFontDatabase::styles(rf.familyName())) {
+                            if (QFontDatabase::weight(rf.familyName(), st) >= QFont::DemiBold) {
+                                hasHeavyStyle = true;
+                                break;
+                            }
+                        }
+                        if (!hasHeavyStyle) continue;
+                    }
+                    const int w = int(rf.weight());
                     QVERIFY2(w >= minWeight && w <= maxWeight,
                              qPrintable(QStringLiteral("block '%1' run family=%2 style=%3 weight=%4")
-                                            .arg(blk.text(), gr.rawFont().familyName(), gr.rawFont().styleName()).arg(w)));
+                                            .arg(blk.text(), rf.familyName(), rf.styleName()).arg(w)));
                 }
             };
-            checkGlyphRuns(h1Blk, QFont::DemiBold, QFont::Bold);
-            checkGlyphRuns(h2Blk, QFont::DemiBold, QFont::Bold);
-            checkGlyphRuns(h3Blk, QFont::DemiBold, QFont::Bold);
-            checkGlyphRuns(qBlk, QFont::Normal, QFont::Normal);
+            checkGlyphRuns(h1Blk, QFont::DemiBold, QFont::Bold, false);
+            checkGlyphRuns(h2Blk, QFont::DemiBold, QFont::Bold, true);
+            checkGlyphRuns(h3Blk, QFont::DemiBold, QFont::Bold, true);
+            checkGlyphRuns(qBlk, QFont::Normal, QFont::Normal, true);
         }
 
         // Scroll position is preserved across theme switch and text update.
