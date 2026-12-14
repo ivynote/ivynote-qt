@@ -21,10 +21,17 @@ MACOS_ARCHS ?=
 MACOS_DEPLOYMENT_TARGET ?= 12.0
 UNAME_S := $(shell uname -s)
 
-.PHONY: appimage-tools appimage dmg help build debug configure run test test-integration install clean rebuild
+# Every build first syncs the shared render spec from ivynote (see
+# scripts/sync-render-spec.sh): ../ivynote if present, else ivynote@IVYNOTE_SPEC_REF
+# from GitHub, else the vendored copy. IVYNOTE_SPEC_SYNC=0 skips it.
+IVYNOTE_SPEC_REF ?= main
+export IVYNOTE_SPEC_REF
+
+.PHONY: appimage-tools appimage dmg help build debug configure run test test-integration install clean rebuild sync-spec
 
 help:
 	@echo "make build              Release build in $(BUILD_DIR)/"
+	@echo "make sync-spec          Sync spec/render from ivynote (every build does this first)"
 	@echo "make appimage [VERSION=x.y.z]  Build, test and package Linux AppImage into $(OUT_DIR)/"
 	@echo "make appimage-tools     Download missing AppImage packaging tools"
 	@echo "make dmg [VERSION=x.y.z]       Build, test and package macOS DMG into $(OUT_DIR)/"
@@ -35,11 +42,14 @@ help:
 	@echo "make install PREFIX=..  Install the app (default $(PREFIX))"
 	@echo "make clean / rebuild"
 
-$(BUILD_DIR)/CMakeCache.txt:
+sync-spec:
+	bash scripts/sync-render-spec.sh
+
+$(BUILD_DIR)/CMakeCache.txt: | sync-spec
 	cmake -S . -B $(BUILD_DIR) -G "$(GENERATOR)" -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
 		-DCMAKE_INSTALL_PREFIX=$(PREFIX) -DCMAKE_EXPORT_COMPILE_COMMANDS=ON $(CMAKE_FLAGS)
 
-configure: $(BUILD_DIR)/CMakeCache.txt
+configure: sync-spec $(BUILD_DIR)/CMakeCache.txt
 
 build: configure
 	cmake --build $(BUILD_DIR)
@@ -69,7 +79,7 @@ clean:
 
 rebuild: clean build
 
-appimage:
+appimage: sync-spec
 	cmake -S . -B "$(APPIMAGE_BUILD_DIR)" -G "$(GENERATOR)" -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
 		-DIVY_VERSION="$(VERSION)" -DCMAKE_PREFIX_PATH="$(APPIMAGE_PREFIX_PATH)" $(CMAKE_FLAGS)
 	cmake --build "$(APPIMAGE_BUILD_DIR)"
@@ -79,7 +89,7 @@ appimage:
 appimage-tools:
 	bash packaging/linux/prepare-appimage-tools.sh
 
-dmg:
+dmg: sync-spec
 	cmake -S . -B "$(DMG_BUILD_DIR)" -G "$(GENERATOR)" -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
 		-DIVY_VERSION="$(VERSION)" -DCMAKE_PREFIX_PATH="$(DMG_PREFIX_PATH)" \
 		-DCMAKE_OSX_DEPLOYMENT_TARGET="$(MACOS_DEPLOYMENT_TARGET)" \

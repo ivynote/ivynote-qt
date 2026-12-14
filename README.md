@@ -88,9 +88,11 @@ make test       # 构建并运行全部测试
 make install PREFIX=$HOME/.local
 ```
 
-`make` 只是包装 CMake，等价于 `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build`。
+`make` 只是包装 CMake，等价于 `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build`，但每次构建前会先跑 `make sync-spec`：从 ivynote 同步共享渲染规范到 `spec/render/`（优先用同级目录 `../ivynote`，否则从 GitHub 拉 `ivynote@main`，需要 `gh auth login` 或 `IVYNOTE_SPEC_TOKEN`；都拿不到时用仓库里已提交的副本并给出警告）。`IVYNOTE_SPEC_REF=<ref>` 指定版本，`IVYNOTE_SPEC_SYNC=0` 跳过同步。同步后 `spec/render/` 有改动时请一并提交。
 
 ### Qt Creator / VS Code
+
+IDE 直接调 CMake，不经过 `make`，不会自动同步规范；需要最新规范时先跑一次 `make sync-spec`。
 
 直接打开项目根目录的 `CMakeLists.txt`（Qt Creator：文件 → 打开文件或项目），选 `CMakePresets.json` 里的 Debug 或 Release 预设即可构建、调试、运行测试。VS Code 装 CMake Tools 扩展后同样识别这些预设；构建会生成 `compile_commands.json` 供 clangd 使用。
 
