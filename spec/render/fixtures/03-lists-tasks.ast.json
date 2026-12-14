@@ -1,0 +1,393 @@
+{
+	"type": "doc",
+	"version": 1,
+	"children": [
+		{
+			"type": "list",
+			"ordered": false,
+			"tight": true,
+			"children": [
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "one"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "two"
+								}
+							]
+						},
+						{
+							"type": "list",
+							"ordered": false,
+							"tight": true,
+							"children": [
+								{
+									"type": "item",
+									"children": [
+										{
+											"type": "paragraph",
+											"children": [
+												{
+													"type": "text",
+													"text": "nested a"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "item",
+									"children": [
+										{
+											"type": "paragraph",
+											"children": [
+												{
+													"type": "text",
+													"text": "nested b"
+												}
+											]
+										}
+									]
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "three"
+								}
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "list",
+			"ordered": true,
+			"start": 1,
+			"tight": true,
+			"children": [
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "first"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "second"
+								}
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "A paragraph ends the list."
+				}
+			]
+		},
+		{
+			"type": "list",
+			"ordered": true,
+			"start": 7,
+			"tight": true,
+			"children": [
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "starts at seven"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "next"
+								}
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "Another paragraph."
+				}
+			]
+		},
+		{
+			"type": "list",
+			"ordered": false,
+			"tight": false,
+			"children": [
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "loose item"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "another loose item"
+								}
+							]
+						},
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "with a second paragraph"
+								}
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "Tasks:"
+				}
+			]
+		},
+		{
+			"type": "list",
+			"ordered": false,
+			"tight": true,
+			"children": [
+				{
+					"type": "item",
+					"task": {
+						"checked": false,
+						"index": 0
+					},
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "open task "
+								},
+								{
+									"type": "due",
+									"kind": "date",
+									"date": "2026-11-15",
+									"time": "09:00"
+								},
+								{
+									"type": "text",
+									"text": " "
+								},
+								{
+									"type": "due",
+									"kind": "repeat",
+									"rule": "every month"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "item",
+					"task": {
+						"checked": true,
+						"index": 1
+					},
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "done task "
+								},
+								{
+									"type": "due",
+									"kind": "done",
+									"date": "2026-11-10"
+								}
+							]
+						},
+						{
+							"type": "list",
+							"ordered": false,
+							"tight": true,
+							"children": [
+								{
+									"type": "item",
+									"task": {
+										"checked": false,
+										"index": 2
+									},
+									"children": [
+										{
+											"type": "paragraph",
+											"children": [
+												{
+													"type": "text",
+													"text": "nested task "
+												},
+												{
+													"type": "due",
+													"kind": "date",
+													"date": "2026-12-01"
+												}
+											]
+										}
+									]
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "item",
+					"task": {
+						"checked": true,
+						"index": 3
+					},
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "upper-case done"
+								}
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "Ordered tasks:"
+				}
+			]
+		},
+		{
+			"type": "list",
+			"ordered": true,
+			"start": 1,
+			"tight": true,
+			"children": [
+				{
+					"type": "item",
+					"task": {
+						"checked": false,
+						"index": 4
+					},
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "ordered task"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "plain ordered item"
+								}
+							]
+						}
+					]
+				}
+			]
+		}
+	]
+}

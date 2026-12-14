@@ -1,0 +1,44 @@
+{
+	"type": "doc",
+	"version": 1,
+	"properties": [
+		{
+			"key": "title",
+			"value": "Trip"
+		},
+		{
+			"key": "tags",
+			"value": "travel, 2026"
+		},
+		{
+			"key": "budget",
+			"value": "1200"
+		},
+		{
+			"key": "done",
+			"value": "false"
+		}
+	],
+	"children": [
+		{
+			"type": "heading",
+			"level": 1,
+			"slug": "plan",
+			"children": [
+				{
+					"type": "text",
+					"text": "Plan"
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "Body after front matter."
+				}
+			]
+		}
+	]
+}

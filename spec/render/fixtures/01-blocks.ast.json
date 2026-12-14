@@ -1,0 +1,174 @@
+{
+	"type": "doc",
+	"version": 1,
+	"children": [
+		{
+			"type": "heading",
+			"level": 1,
+			"slug": "常青笔记",
+			"children": [
+				{
+					"type": "text",
+					"text": "常青笔记"
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "A paragraph with "
+				},
+				{
+					"type": "em",
+					"children": [
+						{
+							"type": "text",
+							"text": "emphasis"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": ", "
+				},
+				{
+					"type": "strong",
+					"children": [
+						{
+							"type": "text",
+							"text": "strong"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": ", "
+				},
+				{
+					"type": "del",
+					"children": [
+						{
+							"type": "text",
+							"text": "deleted"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": " and "
+				},
+				{
+					"type": "code",
+					"text": "inline code"
+				},
+				{
+					"type": "text",
+					"text": ".\nA soft break joins this line."
+				}
+			]
+		},
+		{
+			"type": "heading",
+			"level": 2,
+			"slug": "second-level",
+			"children": [
+				{
+					"type": "text",
+					"text": "Second level"
+				}
+			]
+		},
+		{
+			"type": "heading",
+			"level": 3,
+			"slug": "third-level",
+			"children": [
+				{
+					"type": "text",
+					"text": "Third level"
+				}
+			]
+		},
+		{
+			"type": "heading",
+			"level": 4,
+			"slug": "fourth",
+			"children": [
+				{
+					"type": "text",
+					"text": "Fourth"
+				}
+			]
+		},
+		{
+			"type": "heading",
+			"level": 5,
+			"slug": "fifth",
+			"children": [
+				{
+					"type": "text",
+					"text": "Fifth"
+				}
+			]
+		},
+		{
+			"type": "heading",
+			"level": 6,
+			"slug": "sixth",
+			"children": [
+				{
+					"type": "text",
+					"text": "Sixth"
+				}
+			]
+		},
+		{
+			"type": "blockquote",
+			"children": [
+				{
+					"type": "paragraph",
+					"children": [
+						{
+							"type": "text",
+							"text": "A quote."
+						}
+					]
+				},
+				{
+					"type": "blockquote",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "Nested quote."
+								}
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "rule"
+		},
+		{
+			"type": "code",
+			"lang": "js",
+			"text": "const ivy = 1;\nconsole.log(ivy);"
+		},
+		{
+			"type": "code",
+			"lang": "",
+			"text": "no language"
+		},
+		{
+			"type": "code",
+			"lang": "",
+			"text": "indented code"
+		}
+	]
+}

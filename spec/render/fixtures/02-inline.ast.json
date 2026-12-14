@@ -1,0 +1,150 @@
+{
+	"type": "doc",
+	"version": 1,
+	"children": [
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "Escapes: *not emphasis*, a&b, <tag>, 中文."
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "mark",
+					"text": "highlighted text"
+				},
+				{
+					"type": "text",
+					"text": " and "
+				},
+				{
+					"type": "em",
+					"children": [
+						{
+							"type": "strong",
+							"children": [
+								{
+									"type": "text",
+									"text": "strong emphasis"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": "."
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "Hard break with two spaces"
+				},
+				{
+					"type": "break"
+				},
+				{
+					"type": "text",
+					"text": "and with a backslash"
+				},
+				{
+					"type": "break"
+				},
+				{
+					"type": "text",
+					"text": "done."
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "Autolinks: "
+				},
+				{
+					"type": "link",
+					"kind": "url",
+					"href": "https://ivynote.app",
+					"children": [
+						{
+							"type": "text",
+							"text": "https://ivynote.app"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": " and "
+				},
+				{
+					"type": "link",
+					"kind": "url",
+					"href": "https://example.com/path?q=1",
+					"children": [
+						{
+							"type": "text",
+							"text": "https://example.com/path?q=1"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": "."
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "Inline HTML "
+				},
+				{
+					"type": "html",
+					"text": "<kbd>"
+				},
+				{
+					"type": "text",
+					"text": "Ctrl"
+				},
+				{
+					"type": "html",
+					"text": "</kbd>"
+				},
+				{
+					"type": "text",
+					"text": " and a break"
+				},
+				{
+					"type": "html",
+					"text": "<br>"
+				},
+				{
+					"type": "text",
+					"text": "here."
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "code",
+					"text": "code with ` backtick"
+				}
+			]
+		}
+	]
+}

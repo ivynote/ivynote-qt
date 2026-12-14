@@ -1,0 +1,180 @@
+{
+	"type": "doc",
+	"version": 1,
+	"children": [
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "wiki",
+					"target": "附件存储方案"
+				},
+				{
+					"type": "text",
+					"text": " "
+				},
+				{
+					"type": "wiki",
+					"target": "附件存储方案",
+					"alias": "方案"
+				},
+				{
+					"type": "text",
+					"text": " "
+				},
+				{
+					"type": "wiki",
+					"target": "附件存储方案",
+					"heading": "目标"
+				},
+				{
+					"type": "text",
+					"text": " "
+				},
+				{
+					"type": "wiki",
+					"target": "Note",
+					"heading": "Part",
+					"alias": "Alias"
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "link",
+					"kind": "note",
+					"href": "ivy://note/note00001",
+					"id": "note00001",
+					"children": [
+						{
+							"type": "text",
+							"text": "by id"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": " and "
+				},
+				{
+					"type": "link",
+					"kind": "res",
+					"href": "ivy://res/file000001",
+					"id": "file000001",
+					"title": "Spec PDF",
+					"children": [
+						{
+							"type": "text",
+							"text": "file"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": "."
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "image",
+					"src": "ivy://res/abcdefgh12",
+					"alt": "photo",
+					"res": "abcdefgh12"
+				},
+				{
+					"type": "text",
+					"text": " "
+				},
+				{
+					"type": "image",
+					"src": "https://example.com/a.png",
+					"alt": "web",
+					"title": "Caption"
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "link",
+					"kind": "url",
+					"href": "mailto:a@example.com",
+					"children": [
+						{
+							"type": "text",
+							"text": "mail"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": " "
+				},
+				{
+					"type": "link",
+					"kind": "other",
+					"href": "/x",
+					"children": [
+						{
+							"type": "text",
+							"text": "rel"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": " "
+				},
+				{
+					"type": "link",
+					"kind": "other",
+					"href": "#top",
+					"children": [
+						{
+							"type": "text",
+							"text": "frag"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": " "
+				},
+				{
+					"type": "link",
+					"kind": "unsafe",
+					"href": "javascript:alert(1)",
+					"children": [
+						{
+							"type": "text",
+							"text": "bad"
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "Wiki in code is literal: "
+				},
+				{
+					"type": "code",
+					"text": "[[not a link]]"
+				},
+				{
+					"type": "text",
+					"text": "."
+				}
+			]
+		}
+	]
+}

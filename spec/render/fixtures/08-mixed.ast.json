@@ -1,0 +1,123 @@
+{
+	"type": "doc",
+	"version": 1,
+	"children": [
+		{
+			"type": "heading",
+			"level": 1,
+			"slug": "heading-with-code-style",
+			"children": [
+				{
+					"type": "text",
+					"text": "Heading with "
+				},
+				{
+					"type": "code",
+					"text": "code"
+				},
+				{
+					"type": "text",
+					"text": " & "
+				},
+				{
+					"type": "em",
+					"children": [
+						{
+							"type": "text",
+							"text": "style"
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "中文段落，包含"
+				},
+				{
+					"type": "strong",
+					"children": [
+						{
+							"type": "text",
+							"text": "加粗"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": "和"
+				},
+				{
+					"type": "link",
+					"kind": "url",
+					"href": "https://ivynote.app",
+					"children": [
+						{
+							"type": "text",
+							"text": "链接"
+						}
+					]
+				},
+				{
+					"type": "text",
+					"text": "。English words mixed in."
+				}
+			]
+		},
+		{
+			"type": "html",
+			"text": "<div>\nblock html\n</div>"
+		},
+		{
+			"type": "code",
+			"lang": "mermaid",
+			"text": "graph TD; A-->B"
+		},
+		{
+			"type": "code",
+			"lang": "ivy-query",
+			"text": "from: #travel"
+		},
+		{
+			"type": "list",
+			"ordered": false,
+			"tight": true,
+			"children": [
+				{
+					"type": "item",
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "item with "
+								},
+								{
+									"type": "wiki",
+									"target": "Wiki"
+								},
+								{
+									"type": "text",
+									"text": " and "
+								},
+								{
+									"type": "mark",
+									"text": "mark"
+								}
+							]
+						},
+						{
+							"type": "code",
+							"lang": "",
+							"text": "code in item"
+						}
+					]
+				}
+			]
+		}
+	]
+}
