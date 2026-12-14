@@ -1970,11 +1970,59 @@ private slots:
         const QTextBlock b = v.document()->findBlockByNumber(task0Block);
         const QRectF br = v.document()->documentLayout()->blockBoundingRect(b);
         const qreal rootLeft = v.document()->rootFrame()->frameFormat().leftMargin();
-        const QPoint clickPt(int(rootLeft + tb.x + tb.size / 2.0), int(br.center().y() + 2));
+        const qreal boxSize = render_tokens::specFor(v.variant()).task.box.px(render_tokens::kProse.base.size);
+        const QPoint clickPt(int(rootLeft + tb.x + boxSize / 2.0), int(br.center().y() + 2));
         QTest::mouseClick(v.viewport(), Qt::LeftButton, Qt::NoModifier, clickPt);
         QCOMPARE(anchorSpy.count(), 1);
         QCOMPARE(anchorSpy.at(0).at(0).toUrl().toString(), QStringLiteral("ivy-task:0"));
         QVERIFY(v.scene().taskBoxes.value(task0Block).checked);
+
+        // In-place theme switch updates link/quote/table colors without re-parsing,
+        // and in-place font-size switch scales headings while keeping italic styling.
+        {
+            MarkdownView tv;
+            tv.resize(776, 600);
+            tv.show();
+            tv.setDarkOverride(0);
+            tv.setMarkdown(QStringLiteral("# Title *em*\n\n[link](https://ivynote.app)\n\n> quote\n\n| A |\n|---|\n| 1 |\n"), opts);
+            QCoreApplication::processEvents();
+            const int tvParses = tv.parseCount();
+            auto linkColor = [&]() -> QColor {
+                QImage buf(tv.viewport()->size(), QImage::Format_ARGB32_Premultiplied);
+                tv.viewport()->render(&buf);
+                for (QTextBlock tb2 = tv.document()->begin(); tb2.isValid(); tb2 = tb2.next()) {
+                    for (auto it = tb2.begin(); !it.atEnd(); ++it) {
+                        if (it.fragment().charFormat().anchorHref() == QLatin1String("https://ivynote.app")) {
+                            const int pos = it.fragment().position();
+                            for (const QTextEdit::ExtraSelection &es : tv.extraSelections()) {
+                                if (es.cursor.selectionStart() <= pos && pos < es.cursor.selectionEnd())
+                                    return es.format.foreground().color();
+                            }
+                        }
+                    }
+                }
+                return {};
+            };
+            QCOMPARE(linkColor(), render_tokens::kLight.ivy.color());
+            tv.setDarkOverride(1);
+            QCoreApplication::processEvents();
+            QCOMPARE(tv.parseCount(), tvParses);
+            QCOMPARE(linkColor(), render_tokens::kDark.ivy.color());
+            tv.setBaseSize(20);
+            QCoreApplication::processEvents();
+            QCOMPARE(tv.parseCount(), tvParses);
+            QCOMPARE(tv.document()->defaultFont().pixelSize(), 20);
+            bool sawItalicHeading = false;
+            int headingPx = 0;
+            for (auto it = tv.document()->begin().begin(); !it.atEnd(); ++it) {
+                if (it.fragment().text() == QLatin1String("em")) {
+                    sawItalicHeading = it.fragment().charFormat().fontItalic();
+                    headingPx = it.fragment().charFormat().property(QTextFormat::FontPixelSize).toInt();
+                }
+            }
+            QVERIFY(sawItalicHeading);
+            QCOMPARE(headingPx, qRound(20.0 * 1.6));
+        }
 
         // Scroll position is preserved across theme switch and text update.
         QStringList many;

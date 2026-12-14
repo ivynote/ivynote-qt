@@ -94,7 +94,16 @@ MarkdownView::MarkdownView(QWidget *parent) : QTextBrowser(parent) {
     m_refreshTimer.setSingleShot(true);
     m_refreshTimer.setInterval(16);
     connect(&m_refreshTimer, &QTimer::timeout, this, &MarkdownView::flushPendingAttachments);
-    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &MarkdownView::loadVisibleImages);
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        loadVisibleImages();
+        if (m_hasMarkdown && !m_scene.themedSpans.isEmpty()) {
+            const QPointF off(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+            const QRectF visible = QRectF(viewport()->rect()).translated(-off);
+            int firstVis = 0, lastVis = 0;
+            const QTextBlock first = firstVisibleBlock(visible, &firstVis, &lastVis);
+            syncVisibleThemeSelections(first, lastVis);
+        }
+    });
 
     m_zoomButton = new ImageZoomButton(viewport());
     connect(m_zoomButton, &ImageZoomButton::zoomRequested, this, &MarkdownView::imageZoomRequested);
@@ -106,8 +115,7 @@ MarkdownView::MarkdownView(QWidget *parent) : QTextBrowser(parent) {
     applyPalette();
     connect(Theme::instance(), &Theme::changed, this, [this] {
         if (m_darkOverride >= 0) return;
-        applyPalette();
-        if (m_hasMarkdown) rebuildDocument();
+        applyThemeInPlace();
     });
     connect(RemoteImages::instance(), &RemoteImages::ready, this, [this](const QString &url) {
         const auto it = m_waiting.constFind(url);
@@ -174,10 +182,7 @@ void MarkdownView::setBaseSize(int px) {
     const int nextPx = std::clamp(px, 12, 24);
     if (m_px == nextPx) return;
     m_px = nextPx;
-    const QFont f = proseFontForRole(render_tokens::specFor(m_variant).base.font, effectiveBasePx(), QFont::Normal, m_letterSpacing);
-    document()->setDefaultFont(f);
-    setFont(f);
-    if (m_hasMarkdown) rebuildDocument();
+    applyTypographyInPlace();
 }
 
 void MarkdownView::setTypography(int px, qreal lineHeight, qreal letterSpacing) {
@@ -190,10 +195,7 @@ void MarkdownView::setTypography(int px, qreal lineHeight, qreal letterSpacing) 
     m_px = nextPx;
     m_lineHeight = nextLh;
     m_letterSpacing = nextLs;
-    const QFont f = proseFontForRole(render_tokens::specFor(m_variant).base.font, effectiveBasePx(), QFont::Normal, m_letterSpacing);
-    document()->setDefaultFont(f);
-    setFont(f);
-    if (m_hasMarkdown) rebuildDocument();
+    applyTypographyInPlace();
 }
 
 void MarkdownView::setVariant(render_tokens::Variant variant) {
@@ -221,8 +223,7 @@ void MarkdownView::setPadding(int horizontal, int vertical) {
 void MarkdownView::setDarkOverride(int darkState) {
     if (m_darkOverride == darkState) return;
     m_darkOverride = darkState;
-    applyPalette();
-    if (m_hasMarkdown) rebuildDocument();
+    applyThemeInPlace();
 }
 
 void MarkdownView::setClockOverride(const QDate &today) {
@@ -299,6 +300,100 @@ void MarkdownView::applyPalette() {
     viewport()->setPalette(p);
 }
 
+QList<QAbstractTextDocumentLayout::Selection> MarkdownView::buildThemeSelections(const QTextBlock &first, int lastBlockNum) const {
+    QList<QAbstractTextDocumentLayout::Selection> out;
+    if (!first.isValid() || m_scene.themedSpans.isEmpty()) return out;
+    const bool dark = effectiveDark();
+    const render_tokens::ProseSpec &spec = render_tokens::specFor(m_variant);
+    QTextDocument *doc = document();
+    for (QTextBlock b = first; b.isValid() && b.blockNumber() <= lastBlockNum; b = b.next()) {
+        const auto sit = m_scene.themedSpans.constFind(b.blockNumber());
+        if (sit == m_scene.themedSpans.constEnd()) continue;
+        const int blkPos = b.position();
+        const int blkEnd = blkPos + b.length() - 1;
+        for (const RenderScene::ThemedSpan &sp : *sit) {
+            const int s = blkPos + sp.startPos;
+            const int e = std::min(blkEnd, s + sp.length);
+            if (e <= s) continue;
+            QAbstractTextDocumentLayout::Selection sel;
+            sel.cursor = QTextCursor(doc);
+            sel.cursor.setPosition(s);
+            sel.cursor.setPosition(e, QTextCursor::KeepAnchor);
+            sel.format.setForeground(resolveColorRole(sp.role, spec, dark));
+            out.append(sel);
+        }
+    }
+    return out;
+}
+
+void MarkdownView::syncVisibleThemeSelections(const QTextBlock &first, int lastBlockNum) {
+    if (!first.isValid()) return;
+    const int firstNum = first.blockNumber();
+    if (m_themedEpoch == m_themeEpoch && m_themedFirst == firstNum && m_themedLast == lastBlockNum) return;
+    m_themedEpoch = m_themeEpoch;
+    m_themedFirst = firstNum;
+    m_themedLast = lastBlockNum;
+    const auto sels = buildThemeSelections(first, lastBlockNum);
+    QList<QTextEdit::ExtraSelection> extra;
+    extra.reserve(sels.size());
+    for (const auto &s : sels) {
+        QTextEdit::ExtraSelection es;
+        es.cursor = s.cursor;
+        es.format = s.format;
+        extra.append(es);
+    }
+    setExtraSelections(extra);
+}
+
+void MarkdownView::applyThemeInPlace() {
+    applyPalette();
+    if (!m_hasMarkdown) return;
+    ++m_themeEpoch;
+    document()->setProperty("ivyDark", effectiveDark());
+    const qreal dpr = devicePixelRatioF();
+    for (auto it = m_waiting.cbegin(); it != m_waiting.cend(); ++it) {
+        const QSize sz = m_scene.imageSizes.value(it.key(), QSize(std::min(effectiveColumnWidth(), 320), 180));
+        document()->addResource(QTextDocument::ImageResource, it.value(),
+                                makePlaceholder(sz, RemoteImages::instance()->failed(it.key()), dpr));
+    }
+    for (auto it = m_waitingAttachments.cbegin(); it != m_waitingAttachments.cend(); ++it) {
+        const QSize sz = m_scene.imageSizes.value(it.key(), QSize(std::min(effectiveColumnWidth(), 320), 180));
+        document()->addResource(QTextDocument::ImageResource, it.value(), makePlaceholder(sz, false, dpr));
+    }
+    const QPointF off(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+    const QRectF visible = QRectF(viewport()->rect()).translated(-off);
+    int firstVis = 0, lastVis = 0;
+    const QTextBlock first = firstVisibleBlock(visible, &firstVis, &lastVis);
+    syncVisibleThemeSelections(first, lastVis);
+    viewport()->update();
+}
+
+void MarkdownView::applyTypographyInPlace() {
+    const QFont f = proseFontForRole(render_tokens::specFor(m_variant).base.font, effectiveBasePx(), QFont::Normal, m_letterSpacing);
+    if (!m_hasMarkdown) {
+        document()->setDefaultFont(f);
+        setFont(f);
+        return;
+    }
+    const int scroll = verticalScrollBar()->value();
+    const bool wasUpdates = viewport()->updatesEnabled();
+    viewport()->setUpdatesEnabled(false);
+
+    relayoutTypographyInPlace(document(), m_scene, m_variant, effectiveBasePx(), m_lineHeight, m_letterSpacing);
+    ++m_themeEpoch;
+    setFont(document()->defaultFont());
+    verticalScrollBar()->setValue(scroll);
+
+    const QPointF off(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+    const QRectF visible = QRectF(viewport()->rect()).translated(-off);
+    int firstVis = 0, lastVis = 0;
+    const QTextBlock first = firstVisibleBlock(visible, &firstVis, &lastVis);
+    syncVisibleThemeSelections(first, lastVis);
+
+    viewport()->setUpdatesEnabled(wasUpdates);
+    viewport()->update();
+}
+
 void MarkdownView::setMarkdown(const QString &markdown, RenderOptions opts, const QString &title) {
     const bool textChanged = !m_hasMarkdown || markdown != m_markdown;
     m_markdown = markdown;
@@ -329,12 +424,18 @@ void MarkdownView::rebuildDocument() {
     const bool wasUpdates = viewport()->updatesEnabled();
     viewport()->setUpdatesEnabled(false);
 
+    m_resizeTimer.stop();
     m_refreshTimer.stop();
     m_pendingAttachments.clear();
     m_waiting.clear();
     m_waitingAttachments.clear();
     m_hoveredAnchor.clear();
     m_hoveredTaskBlock = -1;
+    ++m_themeEpoch;
+    m_themedEpoch = -1;
+    m_themedFirst = -1;
+    m_themedLast = -1;
+    setExtraSelections({});
 
     DocBuildOptions bo;
     bo.render = m_options;
@@ -368,6 +469,14 @@ void MarkdownView::rebuildDocument() {
     setFont(document()->defaultFont());
     verticalScrollBar()->setValue(scroll);
 
+    if (!m_scene.themedSpans.isEmpty()) {
+        const QPointF off(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+        const QRectF visible = QRectF(viewport()->rect()).translated(-off);
+        int firstVis = 0, lastVis = 0;
+        const QTextBlock first = firstVisibleBlock(visible, &firstVis, &lastVis);
+        syncVisibleThemeSelections(first, lastVis);
+    }
+
     viewport()->setUpdatesEnabled(wasUpdates);
     viewport()->update();
 
@@ -378,6 +487,7 @@ void MarkdownView::rebuildDocument() {
 void MarkdownView::clearImageCache() {
     m_scaledCache.clear();
     m_pendingAttachments.clear();
+    m_resizeTimer.stop();
     m_refreshTimer.stop();
 }
 
@@ -539,15 +649,18 @@ QRectF MarkdownView::taskBoxRect(const QTextBlock &b, const RenderScene::TaskBox
     const QAbstractTextDocumentLayout *layout = document()->documentLayout();
     const QRectF br = layout->blockBoundingRect(b);
     const qreal rootLeft = document()->rootFrame()->frameFormat().leftMargin();
-    qreal boxTop = br.top() + tb.topOffset;
+    const qreal basePx = effectiveBasePx();
+    const auto &T = render_tokens::specFor(m_variant).task;
+    const qreal size = T.box.px(basePx);
+    qreal boxTop = br.top() + T.boxTop.px(basePx);
     if (const QTextLayout *tl = b.layout(); tl && tl->lineCount() > 0) {
         const QTextLine line0 = tl->lineAt(0);
         // Align optically with the first line's text (center on x-height).
         const QFontMetricsF fm(b.charFormat().font().resolve(document()->defaultFont()));
         const qreal baseline = br.top() + line0.y() + line0.ascent();
-        boxTop = baseline - fm.xHeight() * 0.52 - tb.size / 2.0;
+        boxTop = baseline - fm.xHeight() * 0.52 - size / 2.0;
     }
-    return QRectF(rootLeft + tb.x + off.x(), boxTop + off.y(), tb.size, tb.size);
+    return QRectF(rootLeft + tb.x + off.x(), boxTop + off.y(), size, size);
 }
 
 int MarkdownView::taskBoxAt(const QPoint &pos, int *blockNumOut) const {
@@ -593,6 +706,9 @@ void MarkdownView::paintUnderText(QPainter *p, const QPointF &off, const QRectF 
     QAbstractTextDocumentLayout *layout = document()->documentLayout();
     const qreal rootLeft = document()->rootFrame()->frameFormat().leftMargin();
     const QFont defFont = document()->defaultFont();
+    const render_tokens::Palette &pal = effectiveDark() ? render_tokens::kDark : render_tokens::kLight;
+    const render_tokens::ProseSpec &spec = render_tokens::specFor(m_variant);
+    const qreal basePx = effectiveBasePx();
 
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
@@ -610,9 +726,65 @@ void MarkdownView::paintUnderText(QPainter *p, const QPointF &off, const QRectF 
             ff.leftMargin(), ff.topMargin(), -ff.rightMargin(), -ff.bottomMargin());
         if (fr.bottom() < visible.top() || fr.top() > visible.bottom()) continue;
         p->setPen(Qt::NoPen);
-        p->setBrush(fc.background);
+        p->setBrush(fc.background.resolve(pal));
         const qreal r = std::min({fc.radius, fr.width() / 2.0, fr.height() / 2.0});
         p->drawRoundedRect(fr.translated(off), r, r);
+    }
+
+    // 1b. Table header backgrounds and borders (theme-independent in QTextTable).
+    if (!m_scene.tables.isEmpty()) {
+        const QColor borderCol = spec.table.borderColor.resolve(pal);
+        const QColor headBg = spec.table.headBackground.resolve(pal);
+        auto tbIt = std::lower_bound(m_scene.tables.cbegin(), m_scene.tables.cend(), firstVis,
+                                     [](const RenderScene::ThemedTable &t, int blk) { return t.lastBlock < blk; });
+        for (; tbIt != m_scene.tables.cend(); ++tbIt) {
+            const RenderScene::ThemedTable &tt = *tbIt;
+            if (tt.firstBlock > lastVis) break;
+            if (!tt.table || tt.rows <= 0 || tt.cols <= 0) continue;
+            const QTextFrameFormat ff = tt.table->frameFormat();
+            const QRectF tr = layout->frameBoundingRect(tt.table).adjusted(
+                ff.leftMargin(), ff.topMargin(), -ff.rightMargin(), -ff.bottomMargin());
+            if (tr.bottom() < visible.top() || tr.top() > visible.bottom()) continue;
+
+            QList<qreal> xs(tt.cols + 1);
+            xs[0] = tr.left();
+            xs[tt.cols] = tr.right();
+            for (int c = 1; c < tt.cols; ++c) {
+                const QRectF leftBr = layout->blockBoundingRect(tt.table->cellAt(0, c - 1).firstCursorPosition().block());
+                const QRectF rightBr = layout->blockBoundingRect(tt.table->cellAt(0, c).firstCursorPosition().block());
+                xs[c] = (leftBr.right() + rightBr.left()) * 0.5;
+            }
+            QList<qreal> ys(tt.rows + 1);
+            ys[0] = tr.top();
+            ys[tt.rows] = tr.bottom();
+            for (int r = 1; r < tt.rows; ++r) {
+                qreal prevBot = ys[r - 1];
+                qreal nextTop = ys[tt.rows];
+                for (int c = 0; c < tt.cols; ++c) {
+                    const QRectF pb = layout->blockBoundingRect(tt.table->cellAt(r - 1, c).lastCursorPosition().block());
+                    const QRectF nb = layout->blockBoundingRect(tt.table->cellAt(r, c).firstCursorPosition().block());
+                    prevBot = std::max(prevBot, pb.bottom());
+                    nextTop = std::min(nextTop, nb.top());
+                }
+                ys[r] = (prevBot + nextTop) * 0.5;
+            }
+
+            if (tt.hasHeader && tt.rows >= 1) {
+                const QRectF headRect(xs[0], ys[0], xs[tt.cols] - xs[0], ys[1] - ys[0]);
+                p->fillRect(headRect.translated(off), headBg);
+            }
+            const qreal bw = std::max<qreal>(1.0, tt.border);
+            p->setPen(Qt::NoPen);
+            p->setBrush(borderCol);
+            for (int r = 0; r <= tt.rows; ++r) {
+                const qreal y = (r == tt.rows) ? (ys[r] - bw) : (r == 0 ? ys[0] : (ys[r] - bw * 0.5));
+                p->drawRect(QRectF(xs[0] + off.x(), y + off.y(), xs[tt.cols] - xs[0], bw));
+            }
+            for (int c = 0; c <= tt.cols; ++c) {
+                const qreal x = (c == tt.cols) ? (xs[c] - bw) : (c == 0 ? xs[0] : (xs[c] - bw * 0.5));
+                p->drawRect(QRectF(x + off.x(), ys[0] + off.y(), bw, ys[tt.rows] - ys[0]));
+            }
+        }
     }
 
     // 2. Quote bars spanning full blockquote height (nested bars stack cleanly).
@@ -649,12 +821,17 @@ void MarkdownView::paintUnderText(QPainter *p, const QPointF &off, const QRectF 
         Q_UNUSED(lastTop);
         if (bottom < visible.top() || top > visible.bottom()) continue;
         p->setPen(Qt::NoPen);
-        p->setBrush(qb.color);
+        p->setBrush(qb.color.resolve(pal));
         p->drawRect(QRectF(rootLeft + qb.x + off.x(), top + off.y(), qb.width, std::max<qreal>(1.0, bottom - top)));
     }
 
     // 3. Inline code and ==mark== rounded pills (only visible blocks).
     if (!m_scene.inlinePills.isEmpty()) {
+        const QColor codeBg = spec.inlineCode.background.resolve(pal);
+        const QColor markBg = spec.mark.background.resolve(pal);
+        const qreal codePadY = spec.inlineCode.padY.px(basePx);
+        const qreal codeRad = spec.inlineCode.radius.px(basePx);
+        const qreal markRad = spec.mark.radius.px(basePx);
         for (QTextBlock b = first; b.isValid(); b = b.next()) {
             const QRectF br = layout->blockBoundingRect(b);
             if (br.top() > visible.bottom()) break;
@@ -662,10 +839,11 @@ void MarkdownView::paintUnderText(QPainter *p, const QPointF &off, const QRectF 
             if (it == m_scene.inlinePills.constEnd()) continue;
             for (const RenderScene::InlinePill &pill : *it) {
                 p->setPen(Qt::NoPen);
-                p->setBrush(pill.background);
-                for (QRectF r : blockSpanRects(b, br, pill.startPos, pill.length, pill.padY, defFont)) {
-                    r.adjust(-pill.padX, 0.0, pill.padX, 0.0);
-                    const qreal rad = std::min({pill.radius, r.height() / 2.0, r.width() / 2.0});
+                p->setBrush(pill.isCode ? codeBg : markBg);
+                const qreal padY = pill.isCode ? codePadY : 0.0;
+                const qreal radius = pill.isCode ? codeRad : markRad;
+                for (const QRectF &r : blockSpanRects(b, br, pill.startPos, pill.length, padY, defFont)) {
+                    const qreal rad = std::min({radius, r.height() / 2.0, r.width() / 2.0});
                     p->drawRoundedRect(r.translated(off), rad, rad);
                 }
             }
@@ -676,9 +854,27 @@ void MarkdownView::paintUnderText(QPainter *p, const QPointF &off, const QRectF 
 }
 
 void MarkdownView::paintOverText(QPainter *p, const QPointF &off, const QRectF &visible, const QTextBlock &first) const {
-    if (m_scene.rules.isEmpty() && m_scene.taskBoxes.isEmpty() && m_scene.linkUnderlines.isEmpty()) return;
+    if (m_scene.rules.isEmpty() && m_scene.listMarkers.isEmpty() && m_scene.taskBoxes.isEmpty() && m_scene.linkUnderlines.isEmpty()) return;
     QAbstractTextDocumentLayout *layout = document()->documentLayout();
+    const qreal rootLeft = document()->rootFrame()->frameFormat().leftMargin();
     const qreal rootRight = document()->textWidth() - document()->rootFrame()->frameFormat().rightMargin();
+    const QFont defFont = document()->defaultFont();
+    const render_tokens::Palette &pal = effectiveDark() ? render_tokens::kDark : render_tokens::kLight;
+    const render_tokens::ProseSpec &spec = render_tokens::specFor(m_variant);
+    const qreal basePx = effectiveBasePx();
+
+    const qreal taskRadius = spec.task.radius.px(basePx);
+    const qreal taskBorder = spec.task.border.px(basePx);
+    const QColor taskBorderCol = spec.task.borderColor.resolve(pal);
+    const QColor taskCheckedCol = spec.task.checked.resolve(pal);
+    const QColor taskCheckCol = spec.task.check.resolve(pal);
+    const QColor surfaceCol = pal.surface.color();
+
+    const qreal linkThickness = spec.link.thickness.px(basePx);
+    const qreal linkOffset = spec.link.offset.px(basePx);
+    const QColor linkUlCol = spec.link.underline.resolve(pal);
+    const QColor linkHoverCol = spec.link.hoverUnderline.resolve(pal);
+    const QColor wikiMissingCol = spec.wikiMissing.color.resolve(pal);
 
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
@@ -690,22 +886,58 @@ void MarkdownView::paintOverText(QPainter *p, const QPointF &off, const QRectF &
 
         if (const auto rit = m_scene.rules.constFind(num); rit != m_scene.rules.constEnd()) {
             p->setPen(Qt::NoPen);
-            p->setBrush(rit->color);
+            p->setBrush(rit->color.resolve(pal));
             const qreal left = br.left() + off.x();
             const qreal right = std::max(br.right(), rootRight) + off.x();
             const qreal y = br.center().y() - rit->height / 2.0 + off.y();
             p->drawRect(QRectF(left, y, std::max<qreal>(0.0, right - left), rit->height));
         }
 
+        if (const auto mit = m_scene.listMarkers.constFind(num); mit != m_scene.listMarkers.constEnd()) {
+            if (const QTextLayout *tl = b.layout(); tl && tl->lineCount() > 0) {
+                const RenderScene::ListMarker &lm = *mit;
+                const QTextLine line0 = tl->lineAt(0);
+                const QFont markerFont = b.blockFormat().headingLevel() > 0 ? b.charFormat().font().resolve(defFont) : defFont;
+                const QFontMetricsF fm(markerFont);
+                const qreal baseline = br.top() + line0.y() + line0.ascent();
+                const QColor col = lm.color.resolve(pal);
+                if (!lm.orderedText.isEmpty()) {
+                    p->setFont(markerFont);
+                    p->setPen(col);
+                    const qreal adv = fm.horizontalAdvance(lm.orderedText);
+                    p->drawText(QPointF(rootLeft + lm.x - adv + off.x(), baseline + off.y()), lm.orderedText);
+                } else {
+                    const qreal cx = rootLeft + lm.x + off.x();
+                    const qreal cy = baseline - fm.xHeight() * 0.5 + off.y();
+                    if (lm.depth == 0) {
+                        const qreal r = std::max<qreal>(2.0, basePx * 0.16);
+                        p->setPen(Qt::NoPen);
+                        p->setBrush(col);
+                        p->drawEllipse(QPointF(cx, cy), r, r);
+                    } else if (lm.depth == 1) {
+                        const qreal r = std::max<qreal>(1.9, basePx * 0.15);
+                        p->setPen(QPen(col, 1.2));
+                        p->setBrush(Qt::NoBrush);
+                        p->drawEllipse(QPointF(cx, cy), r, r);
+                    } else {
+                        const qreal half = std::max<qreal>(1.9, basePx * 0.145);
+                        p->setPen(Qt::NoPen);
+                        p->setBrush(col);
+                        p->drawRect(QRectF(cx - half, cy - half, half * 2.0, half * 2.0));
+                    }
+                }
+            }
+        }
+
         if (const auto tit = m_scene.taskBoxes.constFind(num); tit != m_scene.taskBoxes.constEnd()) {
             const RenderScene::TaskBox &tb = *tit;
             const QRectF box = taskBoxRect(b, tb, off);
-            const qreal inset = tb.border / 2.0;
+            const qreal inset = taskBorder / 2.0;
             const QRectF drawRect = box.adjusted(inset, inset, -inset, -inset);
-            const qreal r = std::min(tb.radius, drawRect.height() / 2.0);
+            const qreal r = std::min(taskRadius, drawRect.height() / 2.0);
             if (tb.checked) {
-                p->setPen(QPen(tb.checkedColor, tb.border));
-                p->setBrush(tb.checkedColor);
+                p->setPen(QPen(taskCheckedCol, taskBorder));
+                p->setBrush(taskCheckedCol);
                 p->drawRoundedRect(drawRect, r, r);
                 // Matches the web SVG path: M3.5 8.5 l3 3 l6 -7 in 16x16 viewBox.
                 const qreal s = box.width();
@@ -713,12 +945,12 @@ void MarkdownView::paintOverText(QPainter *p, const QPointF &off, const QRectF &
                 tick.moveTo(box.left() + s * (3.5 / 16.0), box.top() + s * (8.5 / 16.0));
                 tick.lineTo(box.left() + s * (6.5 / 16.0), box.top() + s * (11.5 / 16.0));
                 tick.lineTo(box.left() + s * (12.5 / 16.0), box.top() + s * (4.5 / 16.0));
-                p->setPen(QPen(tb.checkColor, std::max(1.4, s * (2.2 / 16.0)), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                p->setPen(QPen(taskCheckCol, std::max(1.4, s * (2.2 / 16.0)), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 p->setBrush(Qt::NoBrush);
                 p->drawPath(tick);
             } else {
-                p->setPen(QPen(tb.borderColor, tb.border));
-                p->setBrush(tb.surfaceColor);
+                p->setPen(QPen(taskBorderCol, taskBorder));
+                p->setBrush(surfaceCol);
                 p->drawRoundedRect(drawRect, r, r);
             }
         }
@@ -728,7 +960,7 @@ void MarkdownView::paintOverText(QPainter *p, const QPointF &off, const QRectF &
             if (!tl) continue;
             for (const RenderScene::LinkUnderline &lu : *lit) {
                 const bool hovered = !m_hoveredAnchor.isEmpty() && m_hoveredAnchor == lu.href;
-                QPen pen(hovered ? lu.hoverColor : lu.color, lu.thickness);
+                QPen pen(lu.missing ? wikiMissingCol : (hovered ? linkHoverCol : linkUlCol), linkThickness);
                 if (lu.missing) {
                     pen.setStyle(Qt::CustomDashLine);
                     pen.setDashPattern({3.0, 2.5});
@@ -744,7 +976,7 @@ void MarkdownView::paintOverText(QPainter *p, const QPointF &off, const QRectF &
                     if (a >= z) continue;
                     const qreal x1 = line.cursorToX(a);
                     const qreal x2 = line.cursorToX(z);
-                    const qreal y = br.top() + line.y() + line.ascent() + lu.offset + off.y();
+                    const qreal y = br.top() + line.y() + line.ascent() + linkOffset + off.y();
                     p->drawLine(QPointF(br.left() + std::min(x1, x2) + off.x(), y),
                                 QPointF(br.left() + std::max(x1, x2) + off.x(), y));
                 }
@@ -758,8 +990,10 @@ void MarkdownView::paintOverText(QPainter *p, const QPointF &off, const QRectF &
 void MarkdownView::paintDocumentTo(QPainter *painter, const QRectF &clipRect, qreal dpr) const {
     const render_tokens::Palette &pal = effectiveDark() ? render_tokens::kDark : render_tokens::kLight;
     painter->fillRect(clipRect, pal.surface.color());
+    const QTextBlock docFirst = document()->begin();
+    const int docLast = document()->blockCount() - 1;
     // Ensure all image resources are loaded at the requested DPR before painting.
-    for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
+    for (QTextBlock b = docFirst; b.isValid(); b = b.next()) {
         for (auto it = b.begin(); !it.atEnd(); ++it) {
             if (!it.fragment().charFormat().isImageFormat()) continue;
             const QTextImageFormat imf = it.fragment().charFormat().toImageFormat();
@@ -782,12 +1016,11 @@ void MarkdownView::paintDocumentTo(QPainter *painter, const QRectF &clipRect, qr
             }
         }
     }
-    const QTextBlock docFirst = document()->begin();
-    const int docLast = document()->blockCount() - 1;
     paintUnderText(painter, QPointF(0, 0), clipRect, docFirst, 0, docLast);
     QAbstractTextDocumentLayout::PaintContext ctx;
     ctx.clip = clipRect;
     ctx.palette = palette();
+    ctx.selections = buildThemeSelections(docFirst, docLast);
     document()->documentLayout()->draw(painter, ctx);
     paintOverText(painter, QPointF(0, 0), clipRect, docFirst);
 }
@@ -798,6 +1031,7 @@ void MarkdownView::paintEvent(QPaintEvent *event) {
     const QRectF visible = QRectF(viewport()->rect()).translated(-off);
     int firstVis = 0, lastVis = 0;
     const QTextBlock first = firstVisibleBlock(visible, &firstVis, &lastVis);
+    syncVisibleThemeSelections(first, lastVis);
     {
         QPainter p(viewport());
         paintUnderText(&p, off, visible, first, firstVis, lastVis);
@@ -856,7 +1090,8 @@ void MarkdownView::contextMenuEvent(QContextMenuEvent *event) {
 void MarkdownView::resizeEvent(QResizeEvent *event) {
     QTextBrowser::resizeEvent(event);
     if (m_maxColumn > 0 && m_padH < 0) updateMargins();
-    if (event->size().width() != event->oldSize().width() && m_hasMarkdown) m_resizeTimer.start();
+    if (event->size().width() != event->oldSize().width() && m_hasMarkdown && !m_scene.imageSizes.isEmpty())
+        m_resizeTimer.start();
 }
 
 QVariant MarkdownView::loadResource(int type, const QUrl &name) {
@@ -978,24 +1213,41 @@ void MarkdownView::mouseReleaseEvent(QMouseEvent *event) {
             // Optimistic instant visual flip before source writeback.
             if (auto it = m_scene.taskBoxes.find(curBlk); it != m_scene.taskBoxes.end()) {
                 it->checked = !it->checked;
-                const render_tokens::Palette &pal = effectiveDark() ? render_tokens::kDark : render_tokens::kLight;
                 const auto &spec = render_tokens::specFor(m_variant);
                 const QTextBlock b = document()->findBlockByNumber(curBlk);
                 if (b.isValid()) {
+                    QList<RenderScene::ThemedSpan> updatedSpans;
+                    if (auto sit = m_scene.themedSpans.constFind(curBlk); sit != m_scene.themedSpans.constEnd()) {
+                        for (const auto &sp : *sit) {
+                            if (sp.role != render_roles::ColorRole::DoneTask) updatedSpans.append(sp);
+                        }
+                    }
                     QTextCursor c(document());
                     c.beginEditBlock();
                     for (auto fit = b.begin(); !fit.atEnd(); ++fit) {
                         const QTextFragment frag = fit.fragment();
                         if (frag.charFormat().objectType() != QTextFormat::NoObject) continue;
                         if (frag.charFormat().isAnchor() && !frag.charFormat().anchorHref().isEmpty()) continue;
+                        if (it->checked) {
+                            updatedSpans.append(RenderScene::ThemedSpan{
+                                frag.position() - b.position(), frag.length(), render_roles::ColorRole::DoneTask,
+                            });
+                        }
                         QTextCharFormat cf = frag.charFormat();
-                        cf.setForeground(it->checked ? spec.task.doneColor.resolve(pal) : spec.base.color.resolve(pal));
                         cf.setFontStrikeOut(it->checked && spec.task.doneStrike);
                         c.setPosition(frag.position());
                         c.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
                         c.setCharFormat(cf);
                     }
                     c.endEditBlock();
+                    if (updatedSpans.isEmpty()) m_scene.themedSpans.remove(curBlk);
+                    else m_scene.themedSpans.insert(curBlk, updatedSpans);
+                    m_themedEpoch = -1;
+                    const QPointF off(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+                    const QRectF visible = QRectF(viewport()->rect()).translated(-off);
+                    int firstVis = 0, lastVis = 0;
+                    const QTextBlock first = firstVisibleBlock(visible, &firstVis, &lastVis);
+                    syncVisibleThemeSelections(first, lastVis);
                 }
                 viewport()->update();
             }

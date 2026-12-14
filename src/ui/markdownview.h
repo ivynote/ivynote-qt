@@ -82,6 +82,10 @@ private:
     int effectiveMaxImageHeight() const;
 
     void applyPalette();
+    void applyThemeInPlace();
+    void applyTypographyInPlace();
+    void syncVisibleThemeSelections(const QTextBlock &first, int lastBlockNum);
+    QList<QAbstractTextDocumentLayout::Selection> buildThemeSelections(const QTextBlock &first, int lastBlockNum) const;
     void rebuildDocument();
     void updateMargins();
     void applyFrameMargins();
@@ -126,6 +130,10 @@ private:
     ast::Doc m_ast;
     int m_parseCount = 0;
     RenderScene m_scene;
+    int m_themeEpoch = 1;
+    int m_themedEpoch = -1;
+    int m_themedFirst = -1;
+    int m_themedLast = -1;
 
     QTimer m_resizeTimer;
     QTimer m_refreshTimer;

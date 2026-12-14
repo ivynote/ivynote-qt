@@ -557,7 +557,6 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
         ep.setColor(QPalette::WindowText, k.danger);
         m_lockError->setPalette(ep);
         refresh();
-        refreshPreview();
     };
     connect(Theme::instance(), &Theme::changed, this, restyle);
     restyle();

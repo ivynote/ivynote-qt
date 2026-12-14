@@ -25,20 +25,20 @@
 
 namespace {
 
+// Preserves the full fallback chain from tokens.json in exact order so Qt +
+// fontconfig match both Latin and CJK faces per family (spec §4.3).
 template <size_t N>
-QStringList resolveFontStack(const std::array<const char *, N> &stack, const QString &genericFallback) {
-    const QStringList have = QFontDatabase::families();
+QStringList fullFontStack(const std::array<const char *, N> &stack) {
     QStringList out;
+    out.reserve(qsizetype(N));
     for (const char *raw : stack) {
         const QString name = QString::fromUtf8(raw);
-        if (name == QLatin1String("sans-serif") || name == QLatin1String("serif") || name == QLatin1String("monospace") ||
-            name == QLatin1String("-apple-system") || name == QLatin1String("BlinkMacSystemFont") ||
+        if (name == QLatin1String("-apple-system") || name == QLatin1String("BlinkMacSystemFont") ||
             name == QLatin1String("ui-monospace")) {
             continue;
         }
-        if (have.contains(name, Qt::CaseInsensitive)) out << name;
+        out << name;
     }
-    if (!genericFallback.isEmpty()) out << genericFallback;
     return out;
 }
 
@@ -48,31 +48,44 @@ class InlineObjectHandler : public QObject, public QTextObjectInterface {
 public:
     explicit InlineObjectHandler(QObject *parent = nullptr) : QObject(parent) {}
 
-    QSizeF intrinsicSize(QTextDocument *, int, const QTextFormat &format) override {
+    QSizeF intrinsicSize(QTextDocument *doc, int, const QTextFormat &format) override {
         using namespace render_objects;
         const int type = format.objectType();
+        const auto variant = render_tokens::Variant(format.intProperty(kPropVariant));
+        const auto &spec = render_tokens::specFor(variant);
+        const qreal basePx = doc && doc->property("ivyBasePx").toDouble() > 0.0
+                                 ? doc->property("ivyBasePx").toDouble()
+                                 : spec.base.size;
         if (type == kSpacer) {
-            return QSizeF(format.doubleProperty(kPropSpacerWidth), 1.0);
+            const auto kind = render_roles::SpacerKind(format.intProperty(kPropSpacerKind));
+            const qreal scale = format.doubleProperty(kPropSpacerScale);
+            const qreal px = basePx * (scale > 0.0 ? scale : 1.0);
+            const qreal w = kind == render_roles::SpacerKind::InlineCode
+                                ? spec.inlineCode.padX.px(spec.inlineCode.size.px(px))
+                                : spec.mark.padX.px(px);
+            return QSizeF(w, 1.0);
         }
         if (type == kDueChip) {
-            const QFont font = format.property(kPropFont).value<QFont>();
+            const auto &D = spec.due;
+            const qreal px = D.size.px(basePx);
+            const QFont font = proseFontForRole(spec.base.font, px, QFont::Normal, 0.0);
             const QString text = format.stringProperty(kPropText);
-            const qreal padX = format.doubleProperty(kPropPadX);
-            const qreal marginLeft = format.doubleProperty(kPropMarginLeft);
-            const qreal lh = format.doubleProperty(kPropLineHeight);
+            const qreal padX = D.padX.px(px);
+            const qreal marginLeft = D.marginLeft.px(px);
             const QFontMetricsF fm(font);
-            const qreal px = font.pixelSize() > 0 ? qreal(font.pixelSize()) : 12.0;
-            const qreal h = std::max(fm.height(), px * lh);
+            const qreal h = std::max(fm.height(), px * D.lineHeight);
             const qreal w = 2.0 * padX + fm.horizontalAdvance(text);
             return QSizeF(marginLeft + w, h);
         }
         if (type == kFileCard) {
-            const QFont font = format.property(kPropFont).value<QFont>();
+            const auto &F = spec.fileCard;
+            const qreal px = F.size.px(basePx);
+            const QFont font = proseFontForRole(spec.base.font, px, QFont::Normal, 0.0);
             const QString icon = format.stringProperty(kPropIcon);
             const QString text = format.stringProperty(kPropText);
-            const qreal padX = format.doubleProperty(kPropPadX);
-            const qreal padY = format.doubleProperty(kPropPadY);
-            const qreal gap = format.doubleProperty(kPropGap);
+            const qreal padX = F.padX.px(px);
+            const qreal padY = F.padY.px(px);
+            const qreal gap = F.gap.px(px);
             const QFontMetricsF fm(font);
             const qreal iconW = icon.isEmpty() ? 0.0 : fm.horizontalAdvance(icon) + gap;
             const qreal w = 2.0 * padX + iconW + fm.horizontalAdvance(text);
@@ -82,23 +95,39 @@ public:
         return {};
     }
 
-    void drawObject(QPainter *painter, const QRectF &rect, QTextDocument *, int, const QTextFormat &format) override {
+    void drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc, int, const QTextFormat &format) override {
         using namespace render_objects;
         const int type = format.objectType();
         if (type == kSpacer) return;
+        const auto variant = render_tokens::Variant(format.intProperty(kPropVariant));
+        const auto &spec = render_tokens::specFor(variant);
+        const bool dark = doc ? doc->property("ivyDark").toBool() : false;
+        const auto &pal = dark ? render_tokens::kDark : render_tokens::kLight;
+        const qreal basePx = doc && doc->property("ivyBasePx").toDouble() > 0.0
+                                 ? doc->property("ivyBasePx").toDouble()
+                                 : spec.base.size;
+
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing, true);
         if (type == kDueChip) {
-            const QFont font = format.property(kPropFont).value<QFont>();
+            const auto &D = spec.due;
+            const qreal px = D.size.px(basePx);
+            const QFont font = proseFontForRole(spec.base.font, px, QFont::Normal, 0.0);
             const QString text = format.stringProperty(kPropText);
-            const QColor fg = format.property(kPropFg).value<QColor>();
-            const QColor bg = format.property(kPropBg).value<QColor>();
-            const qreal marginLeft = format.doubleProperty(kPropMarginLeft);
-            const qreal radius = format.doubleProperty(kPropRadius);
-            const qreal basePx = format.doubleProperty(kPropBasePx);
-            // AlignBaseline places rect.bottom() at baseline; nudge slightly
-            // downward so the capsule centers optically with surrounding text.
-            const qreal yNudge = basePx > 0.0 ? basePx * 0.16 : 2.5;
+            const auto state = render_roles::DueState(format.intProperty(kPropDueState));
+            render_tokens::DueStyle ds = D.normal;
+            switch (state) {
+            case render_roles::DueState::Today: ds = D.today; break;
+            case render_roles::DueState::Over: ds = D.over; break;
+            case render_roles::DueState::Repeat: ds = D.repeat; break;
+            case render_roles::DueState::Done: ds = D.done; break;
+            case render_roles::DueState::Normal: ds = D.normal; break;
+            }
+            const QColor fg = ds.color.resolve(pal);
+            const QColor bg = ds.background.resolve(pal);
+            const qreal marginLeft = D.marginLeft.px(px);
+            const qreal radius = D.radius.px(px);
+            const qreal yNudge = basePx * 0.16;
             const QRectF pill(rect.left() + marginLeft, rect.top() + yNudge, rect.width() - marginLeft, rect.height());
             const qreal r = std::min(radius, pill.height() / 2.0);
             if (bg.alpha() > 0) {
@@ -110,14 +139,16 @@ public:
             painter->setPen(fg);
             painter->drawText(pill, Qt::AlignCenter, text);
         } else if (type == kFileCard) {
-            const QFont font = format.property(kPropFont).value<QFont>();
+            const auto &F = spec.fileCard;
+            const qreal px = F.size.px(basePx);
+            const QFont font = proseFontForRole(spec.base.font, px, QFont::Normal, 0.0);
             const QString icon = format.stringProperty(kPropIcon);
             const QString text = format.stringProperty(kPropText);
-            const QColor fg = format.property(kPropFg).value<QColor>();
-            const QColor bg = format.property(kPropBg).value<QColor>();
-            const qreal padX = format.doubleProperty(kPropPadX);
-            const qreal gap = format.doubleProperty(kPropGap);
-            const qreal radius = format.doubleProperty(kPropRadius);
+            const QColor fg = F.color.resolve(pal);
+            const QColor bg = F.background.resolve(pal);
+            const qreal padX = F.padX.px(px);
+            const qreal gap = F.gap.px(px);
+            const qreal radius = F.radius.px(px);
             const QFontMetricsF fm(font);
             const qreal r = std::min(radius, rect.height() / 2.0);
             if (bg.alpha() > 0) {
@@ -145,29 +176,17 @@ bool isBrTag(const QString &html) {
     return re.match(html.trimmed()).hasMatch();
 }
 
-QColor syntaxColor(code::Token tok, bool dark) {
-    if (dark) {
-        switch (tok) {
-        case code::Keyword: return QColor(198, 160, 246);
-        case code::Type: return QColor(130, 190, 236);
-        case code::String: return QColor(152, 204, 150);
-        case code::Number: return QColor(232, 180, 120);
-        case code::Comment: return QColor(118, 125, 133);
-        case code::Function: return QColor(122, 206, 214);
-        case code::Plain: break;
-        }
-    } else {
-        switch (tok) {
-        case code::Keyword: return QColor(138, 63, 168);
-        case code::Type: return QColor(30, 100, 168);
-        case code::String: return QColor(36, 122, 66);
-        case code::Number: return QColor(176, 92, 20);
-        case code::Comment: return QColor(140, 147, 154);
-        case code::Function: return QColor(22, 110, 128);
-        case code::Plain: break;
-        }
+render_roles::ColorRole syntaxColorRole(code::Token tok) {
+    switch (tok) {
+    case code::Keyword: return render_roles::ColorRole::SynKeyword;
+    case code::Type: return render_roles::ColorRole::SynType;
+    case code::String: return render_roles::ColorRole::SynString;
+    case code::Number: return render_roles::ColorRole::SynNumber;
+    case code::Comment: return render_roles::ColorRole::SynComment;
+    case code::Function: return render_roles::ColorRole::SynFunction;
+    case code::Plain: return render_roles::ColorRole::Default;
     }
-    return {};
+    return render_roles::ColorRole::Default;
 }
 
 QString wikiTargetHref(const ast::Inline &w) {
@@ -201,6 +220,31 @@ QString formatDueText(const ast::Inline &due, const QDate &today, bool zh) {
     return {};
 }
 
+qreal lineHeightForBlockKind(render_roles::BlockScaleKind kind, const render_tokens::ProseSpec &spec, qreal basePx, qreal baseLh) {
+    switch (kind) {
+    case render_roles::BlockScaleKind::Body: return basePx * baseLh;
+    case render_roles::BlockScaleKind::Heading1:
+    case render_roles::BlockScaleKind::Heading2:
+    case render_roles::BlockScaleKind::Heading3:
+    case render_roles::BlockScaleKind::Heading4:
+    case render_roles::BlockScaleKind::Heading5:
+    case render_roles::BlockScaleKind::Heading6: {
+        const int idx = int(kind) - int(render_roles::BlockScaleKind::Heading1);
+        const auto &hs = spec.heading[size_t(idx)];
+        const qreal px = hs.size.set ? hs.size.px(basePx) : basePx;
+        const qreal lh = hs.lineHeight > 0.0 ? hs.lineHeight : baseLh;
+        return px * lh;
+    }
+    case render_roles::BlockScaleKind::TableCell:
+        return spec.table.size.px(basePx) * spec.table.lineHeight;
+    case render_roles::BlockScaleKind::PropsCell:
+        return spec.properties.size.px(basePx) * baseLh;
+    case render_roles::BlockScaleKind::Notice:
+        return spec.notice.size.px(basePx) * baseLh;
+    }
+    return basePx * baseLh;
+}
+
 // --- Native QTextDocument builder ---
 
 struct DocBuilder {
@@ -219,10 +263,9 @@ struct DocBuilder {
     QFont tableHeadFont;
     QFont propsFont;
     QFont noticeFont;
-    QFont fileCardFont;
-    QFont dueFont;
     QFont headingFonts[6];
     qreal headingPx[6]{};
+    qreal headingEm[6]{};
     qreal headingLh[6]{};
     mutable QHash<quint64, QFont> fontCache;
 
@@ -245,26 +288,26 @@ struct DocBuilder {
     struct Context {
         qreal baseLeft = 0.0;
         render_tokens::FontRole fontRole = render_tokens::FontRole::Sans;
-        QColor textColor;
+        render_roles::ColorRole textColorRole = render_roles::ColorRole::Default;
         int listDepth = 0;
         bool inList = false;
         bool listTight = true;
         bool inDoneTask = false;
-        bool inTableCell = false;
         Qt::Alignment align = Qt::AlignLeft;
     };
 
     struct InlineStyle {
         render_tokens::FontRole fontRole = render_tokens::FontRole::Sans;
-        qreal px = 16.0;
+        qreal emFactor = 1.0; // relative to basePx
         int weight = QFont::Normal;
         bool italic = false;
         bool strike = false;
-        QColor color;
+        render_roles::ColorRole colorRole = render_roles::ColorRole::Default;
         QString anchorHref;
         QString anchorTitle;
         bool isLink = false;
         bool linkMissing = false;
+        bool inheritBodyFont = true; // true for default sans 1.0em weight 400 (fast setDefaultFont scaling)
     };
 
     DocBuilder(QTextDocument *d, const DocBuildOptions &o, RenderScene *s)
@@ -284,10 +327,9 @@ struct DocBuilder {
         tableHeadFont = proseFontForRole(spec.base.font, tblPx, spec.table.headWeight, o.letterSpacing);
         propsFont = proseFontForRole(spec.base.font, spec.properties.size.px(basePx), QFont::Normal, o.letterSpacing);
         noticeFont = proseFontForRole(spec.base.font, spec.notice.size.px(basePx), QFont::Normal, o.letterSpacing);
-        fileCardFont = proseFontForRole(spec.base.font, spec.fileCard.size.px(basePx), QFont::Normal, 0.0);
-        dueFont = proseFontForRole(spec.base.font, spec.due.size.px(basePx), QFont::Normal, 0.0);
         for (int i = 0; i < 6; ++i) {
             const auto &hs = spec.heading[size_t(i)];
+            headingEm[i] = hs.size.set ? hs.size.px(1.0) : 1.0;
             headingPx[i] = hs.size.set ? hs.size.px(basePx) : basePx;
             headingLh[i] = hs.lineHeight > 0.0 ? hs.lineHeight : baseLh;
             const auto role = hs.font == render_tokens::FontRole::Inherit ? spec.base.font : hs.font;
@@ -342,12 +384,21 @@ struct DocBuilder {
         return cur.block();
     }
 
+    bool usesDefaultBodyFont(const InlineStyle &st) const {
+        return st.inheritBodyFont && st.fontRole == spec.base.font && qFuzzyCompare(st.emFactor, 1.0);
+    }
+
     QTextCharFormat makeCharFormat(const InlineStyle &st) const {
         QTextCharFormat cf;
-        cf.setFont(cachedFont(st.fontRole, st.px, st.weight), QTextCharFormat::FontPropertiesAll);
+        if (!usesDefaultBodyFont(st)) {
+            cf.setFont(cachedFont(st.fontRole, basePx * st.emFactor, st.weight), QTextCharFormat::FontPropertiesAll);
+        } else if (st.weight != QFont::Normal) {
+            cf.setFontWeight(st.weight);
+        }
         if (st.italic) cf.setFontItalic(true);
         if (st.strike) cf.setFontStrikeOut(true);
-        cf.setForeground(st.color);
+        // Text foreground colors are applied at paint time via QTextLayout::setFormats()
+        // so theme switches never mutate the document or trigger QTextDocumentLayout relayout.
         cf.setFontUnderline(false);
         if (st.isLink && !st.anchorHref.isEmpty()) {
             cf.setAnchor(true);
@@ -357,11 +408,28 @@ struct DocBuilder {
         return cf;
     }
 
-    void insertSpacer(qreal width) {
+    void insertStyledText(const QString &txt, const InlineStyle &st) {
+        if (txt.isEmpty()) return;
+        const int blkNum = cur.block().blockNumber();
+        const int startRel = cur.position() - cur.block().position();
+        cur.insertText(txt, makeCharFormat(st));
+        if (scene) {
+            if (st.colorRole != render_roles::ColorRole::Default) {
+                scene->themedSpans[blkNum].append(RenderScene::ThemedSpan{startRel, int(txt.size()), st.colorRole});
+            }
+            if (!usesDefaultBodyFont(st)) {
+                scene->scaledSpans.append(RenderScene::ScaledSpan{blkNum, startRel, int(txt.size()), st.fontRole, st.emFactor, st.weight});
+            }
+        }
+    }
+
+    void insertSpacer(render_roles::SpacerKind kind, qreal scale) {
         using namespace render_objects;
         QTextCharFormat cf;
         cf.setObjectType(kSpacer);
-        cf.setProperty(kPropSpacerWidth, width);
+        cf.setProperty(kPropVariant, int(opts.variant));
+        cf.setProperty(kPropSpacerKind, int(kind));
+        cf.setProperty(kPropSpacerScale, scale);
         const int pos = cur.position();
         cur.insertText(QString(QChar::ObjectReplacementCharacter), cf);
         if (scene) scene->objectPlainText.insert(pos, QString());
@@ -369,39 +437,31 @@ struct DocBuilder {
 
     void insertDueChip(const ast::Inline &due, bool inDoneTask) {
         using namespace render_objects;
-        const auto &D = spec.due;
-        render_tokens::DueStyle ds = D.normal;
+        render_roles::DueState state = render_roles::DueState::Normal;
         switch (due.dueKind) {
         case ast::DueKind::Date: {
             if (inDoneTask) {
-                ds = D.done;
+                state = render_roles::DueState::Done;
             } else {
                 const QDate d = QDate::fromString(due.date, Qt::ISODate);
-                if (d.isValid() && d < opts.today) ds = D.over;
-                else if (d.isValid() && d == opts.today) ds = D.today;
-                else ds = D.normal;
+                if (d.isValid() && d < opts.today) state = render_roles::DueState::Over;
+                else if (d.isValid() && d == opts.today) state = render_roles::DueState::Today;
             }
             break;
         }
         case ast::DueKind::Repeat:
-            ds = D.repeat;
+            state = render_roles::DueState::Repeat;
             break;
         case ast::DueKind::Done:
-            ds = D.done;
+            state = render_roles::DueState::Done;
             break;
         }
         const QString label = formatDueText(due, opts.today, opts.zh);
         QTextCharFormat cf;
         cf.setObjectType(kDueChip);
+        cf.setProperty(kPropVariant, int(opts.variant));
         cf.setProperty(kPropText, label);
-        cf.setProperty(kPropFg, ds.color.resolve(pal));
-        cf.setProperty(kPropBg, ds.background.resolve(pal));
-        cf.setProperty(kPropFont, dueFont);
-        cf.setProperty(kPropPadX, D.padX.px(basePx));
-        cf.setProperty(kPropMarginLeft, D.marginLeft.px(basePx));
-        cf.setProperty(kPropRadius, D.radius.px(basePx));
-        cf.setProperty(kPropLineHeight, D.lineHeight);
-        cf.setProperty(kPropBasePx, basePx);
+        cf.setProperty(kPropDueState, int(state));
         cf.setVerticalAlignment(QTextCharFormat::AlignBaseline);
         const int pos = cur.position();
         cur.insertText(QString(QChar::ObjectReplacementCharacter), cf);
@@ -410,21 +470,14 @@ struct DocBuilder {
 
     void insertFileCard(const QString &resId, const QString &icon, const QString &label, const QString &title) {
         using namespace render_objects;
-        const auto &F = spec.fileCard;
         QString text = label;
         if (text.isEmpty() && opts.render.resourceName) text = opts.render.resourceName(resId);
         if (text.isEmpty()) text = QStringLiteral("file");
         QTextCharFormat cf;
         cf.setObjectType(kFileCard);
+        cf.setProperty(kPropVariant, int(opts.variant));
         cf.setProperty(kPropIcon, icon);
         cf.setProperty(kPropText, text);
-        cf.setProperty(kPropFg, F.color.resolve(pal));
-        cf.setProperty(kPropBg, F.background.resolve(pal));
-        cf.setProperty(kPropFont, fileCardFont);
-        cf.setProperty(kPropPadX, F.padX.px(basePx));
-        cf.setProperty(kPropPadY, F.padY.px(basePx));
-        cf.setProperty(kPropGap, F.gap.px(basePx));
-        cf.setProperty(kPropRadius, F.radius.px(basePx));
         cf.setVerticalAlignment(QTextCharFormat::AlignMiddle);
         cf.setAnchor(true);
         cf.setAnchorHref(QStringLiteral("ivy://res/") + resId);
@@ -501,34 +554,30 @@ struct DocBuilder {
         }
         if (isSafeExternalUrl(img.src)) {
             InlineStyle lst = st;
-            lst.color = spec.link.color.resolve(pal);
+            lst.colorRole = render_roles::ColorRole::Link;
             lst.isLink = true;
             lst.anchorHref = img.src;
             lst.anchorTitle = img.title;
             const QString label = img.alt.isEmpty() ? img.src : img.alt;
-            const int blockStart = cur.block().position();
-            const int startRel = cur.position() - blockStart;
-            cur.insertText(label, makeCharFormat(lst));
+            const int startRel = cur.position() - cur.block().position();
+            insertStyledText(label, lst);
             if (scene) {
                 scene->linkUnderlines[cur.block().blockNumber()].append(RenderScene::LinkUnderline{
                     startRel, int(label.size()), img.src, false,
-                    spec.link.underline.resolve(pal), spec.link.hoverUnderline.resolve(pal),
-                    spec.link.thickness.px(basePx), spec.link.offset.px(basePx),
                 });
             }
             return;
         }
-        if (!img.alt.isEmpty()) cur.insertText(img.alt, makeCharFormat(st));
+        if (!img.alt.isEmpty()) insertStyledText(img.alt, st);
     }
 
     void emitInlines(const QList<ast::Inline> &nodes, const InlineStyle &st, bool inDoneTask, qreal availWidth) {
-        const QColor mutedColor = pal.muted.color();
         for (const ast::Inline &n : nodes) {
             switch (n.type) {
             case ast::Inline::Type::Text: {
                 QString txt = n.text;
                 txt.replace(u'\n', u' '); // soft break drawn as space (spec §2.4 rule 2)
-                if (!txt.isEmpty()) cur.insertText(txt, makeCharFormat(st));
+                if (!txt.isEmpty()) insertStyledText(txt, st);
                 break;
             }
             case ast::Inline::Type::Strong: {
@@ -553,55 +602,51 @@ struct DocBuilder {
                 const auto &IC = spec.inlineCode;
                 InlineStyle sub = st;
                 sub.fontRole = IC.font;
-                sub.px = IC.size.px(st.px);
-                const qreal padX = IC.padX.px(sub.px);
-                const qreal padY = IC.padY.px(sub.px);
+                sub.emFactor = st.emFactor * IC.size.px(1.0);
+                sub.inheritBodyFont = false;
                 const int blockStart = cur.block().position();
                 const int startRel = cur.position() - blockStart;
-                insertSpacer(padX);
-                cur.insertText(n.text, makeCharFormat(sub));
-                insertSpacer(padX);
+                insertSpacer(render_roles::SpacerKind::InlineCode, st.emFactor);
+                insertStyledText(n.text, sub);
+                insertSpacer(render_roles::SpacerKind::InlineCode, st.emFactor);
                 const int endRel = cur.position() - blockStart;
                 if (scene) {
                     scene->inlinePills[cur.block().blockNumber()].append(RenderScene::InlinePill{
-                        startRel, endRel - startRel, 0.0, padY, IC.radius.px(sub.px), IC.background.resolve(pal),
+                        startRel, endRel - startRel, true,
                     });
                 }
                 break;
             }
             case ast::Inline::Type::Mark: {
-                const auto &M = spec.mark;
-                const qreal padX = M.padX.px(st.px);
                 const int blockStart = cur.block().position();
                 const int startRel = cur.position() - blockStart;
-                insertSpacer(padX);
-                cur.insertText(n.text, makeCharFormat(st));
-                insertSpacer(padX);
+                insertSpacer(render_roles::SpacerKind::Mark, st.emFactor);
+                insertStyledText(n.text, st);
+                insertSpacer(render_roles::SpacerKind::Mark, st.emFactor);
                 const int endRel = cur.position() - blockStart;
                 if (scene) {
                     scene->inlinePills[cur.block().blockNumber()].append(RenderScene::InlinePill{
-                        startRel, endRel - startRel, 0.0, 1.0, M.radius.px(st.px), M.background.resolve(pal),
+                        startRel, endRel - startRel, false,
                     });
                 }
                 break;
             }
             case ast::Inline::Type::Break:
-                cur.insertText(QString(QChar::LineSeparator), makeCharFormat(st));
+                insertStyledText(QString(QChar::LineSeparator), st);
                 break;
             case ast::Inline::Type::Html: {
                 if (isBrTag(n.text)) {
-                    cur.insertText(QString(QChar::LineSeparator), makeCharFormat(st));
+                    insertStyledText(QString(QChar::LineSeparator), st);
                 } else {
-                    // L1 fallback: raw inline HTML shown literally in muted color.
                     InlineStyle sub = st;
-                    sub.color = mutedColor;
-                    cur.insertText(n.text, makeCharFormat(sub));
+                    sub.colorRole = render_roles::ColorRole::Muted;
+                    insertStyledText(n.text, sub);
                 }
                 break;
             }
             case ast::Inline::Type::Link: {
                 if (n.linkKind == ast::LinkKind::Unsafe) {
-                    // Spec §2.3: unsafe scheme drawn as plain text, not clickable.
+                    // Spec §2.3: unsafe scheme drawn as plain body text, not clickable.
                     emitInlines(n.children, st, inDoneTask, availWidth);
                     break;
                 }
@@ -610,7 +655,7 @@ struct DocBuilder {
                     break;
                 }
                 InlineStyle sub = st;
-                sub.color = spec.link.color.resolve(pal);
+                sub.colorRole = render_roles::ColorRole::Link;
                 sub.isLink = true;
                 sub.anchorHref = n.href;
                 sub.anchorTitle = n.title;
@@ -621,8 +666,6 @@ struct DocBuilder {
                 if (scene && endRel > startRel) {
                     scene->linkUnderlines[cur.block().blockNumber()].append(RenderScene::LinkUnderline{
                         startRel, endRel - startRel, n.href, false,
-                        spec.link.underline.resolve(pal), spec.link.hoverUnderline.resolve(pal),
-                        spec.link.thickness.px(basePx), spec.link.offset.px(basePx),
                     });
                 }
                 break;
@@ -632,20 +675,17 @@ struct DocBuilder {
                 const bool exists = !opts.render.resolveTitle || !opts.render.resolveTitle(n.target).isEmpty();
                 const QString href = QStringLiteral("ivy-wiki:") + QString::fromLatin1(QUrl::toPercentEncoding(wikiTargetHref(n)));
                 InlineStyle sub = st;
-                sub.color = exists ? spec.link.color.resolve(pal) : spec.wikiMissing.color.resolve(pal);
+                sub.colorRole = exists ? render_roles::ColorRole::Link : render_roles::ColorRole::WikiMissing;
                 sub.isLink = true;
                 sub.linkMissing = !exists;
                 sub.anchorHref = href;
                 const int blockStart = cur.block().position();
                 const int startRel = cur.position() - blockStart;
-                cur.insertText(label, makeCharFormat(sub));
+                insertStyledText(label, sub);
                 const int endRel = cur.position() - blockStart;
                 if (scene && endRel > startRel) {
-                    const QColor uColor = exists ? spec.link.underline.resolve(pal) : spec.wikiMissing.color.resolve(pal);
-                    const QColor hColor = exists ? spec.link.hoverUnderline.resolve(pal) : spec.wikiMissing.color.resolve(pal);
                     scene->linkUnderlines[cur.block().blockNumber()].append(RenderScene::LinkUnderline{
                         startRel, endRel - startRel, href, !exists,
-                        uColor, hColor, spec.link.thickness.px(basePx), spec.link.offset.px(basePx),
                     });
                 }
                 break;
@@ -660,7 +700,6 @@ struct DocBuilder {
         }
     }
 
-    // Tracks block range emitted while executing `fn` (used by blockquotes).
     struct Range {
         int first = -1;
         int last = -1;
@@ -671,26 +710,14 @@ struct DocBuilder {
         r.last = std::max(r.last, blockNum);
     }
 
-    bool paragraphHasImage(const QList<ast::Inline> &nodes, bool *onlyImagesAndSpace = nullptr, int *imageCount = nullptr) const {
-        bool anyImg = false;
-        bool otherContent = false;
-        int count = 0;
+    bool paragraphHasImage(const QList<ast::Inline> &nodes) const {
         for (const ast::Inline &n : nodes) {
-            if (n.type == ast::Inline::Type::Image && isImageRenderedAsImage(n)) {
-                anyImg = true;
-                ++count;
-            } else if (n.type == ast::Inline::Type::Text && n.text.trimmed().isEmpty()) {
-                continue;
-            } else {
-                otherContent = true;
-            }
+            if (n.type == ast::Inline::Type::Image && isImageRenderedAsImage(n)) return true;
         }
-        if (onlyImagesAndSpace) *onlyImagesAndSpace = anyImg && !otherContent;
-        if (imageCount) *imageCount = count;
-        return anyImg;
+        return false;
     }
 
-    void emitHeading(const ast::Block &b, const Context &ctx, Range *range, QTextList *attachList, const QColor *markerColor) {
+    void emitHeading(const ast::Block &b, const Context &ctx, Range *range, const RenderScene::ListMarker *marker) {
         const int idx = std::clamp(b.level, 1, 6) - 1;
         const auto &hs = spec.heading[size_t(idx)];
         const qreal px = headingPx[idx];
@@ -705,47 +732,49 @@ struct DocBuilder {
 
         QTextCharFormat bcf;
         bcf.setFont(headingFonts[idx], QTextCharFormat::FontPropertiesAll);
-        bcf.setForeground(markerColor ? *markerColor : ctx.textColor);
         const QTextBlock blk = openTextBlock(bf, bcf);
-        if (attachList) attachList->add(blk);
         if (range) recordRange(*range, blk.blockNumber());
-
-        if (!b.slug.isEmpty()) {
-            if (scene) scene->headingAnchors.insert(b.slug, blk.blockNumber());
-            QTextCharFormat anchor;
-            anchor.setAnchor(true);
-            anchor.setAnchorNames({b.slug});
-            cur.setBlockCharFormat(anchor);
-            // Also stamp anchor on the first character via a zero-width anchor or after insert.
+        if (scene) {
+            const auto kind = render_roles::BlockScaleKind(int(render_roles::BlockScaleKind::Heading1) + idx);
+            scene->sizedBlocks.append(RenderScene::SizedBlock{blk.blockNumber(), kind, ctx.baseLeft, false});
+            if (marker) {
+                RenderScene::ListMarker m = *marker;
+                m.blockNumber = blk.blockNumber();
+                scene->listMarkers.insert(blk.blockNumber(), m);
+            }
         }
 
         InlineStyle st;
         st.fontRole = hs.font == render_tokens::FontRole::Inherit ? ctx.fontRole : hs.font;
-        st.px = px;
+        st.emFactor = headingEm[idx];
         st.weight = hs.weight ? hs.weight : QFont::Normal;
-        st.color = ctx.textColor;
+        st.colorRole = ctx.textColorRole;
+        st.inheritBodyFont = false;
         const int startPos = cur.position();
         emitInlines(b.inlines, st, false, std::max<qreal>(80.0, opts.columnWidth - ctx.baseLeft));
-        if (!b.slug.isEmpty() && cur.position() > startPos) {
-            QTextCursor ac(doc);
-            ac.setPosition(startPos);
-            ac.setPosition(startPos + 1, QTextCursor::KeepAnchor);
-            QTextCharFormat af;
-            af.setAnchor(true);
-            af.setAnchorNames({b.slug});
-            ac.mergeCharFormat(af);
+        if (!b.slug.isEmpty()) {
+            if (scene) scene->headingAnchors.insert(b.slug, blk.blockNumber());
+            if (cur.position() > startPos) {
+                QTextCursor ac(doc);
+                ac.setPosition(startPos);
+                ac.setPosition(startPos + 1, QTextCursor::KeepAnchor);
+                QTextCharFormat af;
+                af.setAnchor(true);
+                af.setAnchorNames({b.slug});
+                ac.mergeCharFormat(af);
+            }
         }
         pushAfter(hs.after.px(px));
     }
 
-    void emitParagraph(const ast::Block &b, const Context &ctx, Range *range, QTextList *attachList, const QColor *markerColor,
-                       const RenderScene::TaskBox *taskBox) {
+    void emitParagraph(const ast::Block &b, const Context &ctx, Range *range,
+                       const RenderScene::ListMarker *marker, const RenderScene::TaskBox *taskBox) {
         const qreal paraBefore = ctx.inList ? (ctx.listTight ? 0.0 : spec.list.itemGap.px(basePx)) : spec.paragraph.before.px(basePx);
         const qreal paraAfter = ctx.inList ? (ctx.listTight ? 0.0 : spec.list.itemGap.px(basePx)) : spec.paragraph.after.px(basePx);
         const qreal availW = std::max<qreal>(80.0, opts.columnWidth - ctx.baseLeft);
 
-        auto emitTextSegment = [&](const QList<ast::Inline> &inlines, QTextList *listToAttach, const QColor *mColor,
-                                   const RenderScene::TaskBox *tb) {
+        auto emitTextSegment = [&](const QList<ast::Inline> &inlines,
+                                   const RenderScene::ListMarker *lm, const RenderScene::TaskBox *tb) {
             QTextBlockFormat bf;
             bf.setTopMargin(consumeTopMargin(paraBefore));
             bf.setBottomMargin(0);
@@ -754,22 +783,31 @@ struct DocBuilder {
             bf.setLineHeight(basePx * baseLh, QTextBlockFormat::MinimumHeight);
 
             QTextCharFormat bcf;
-            const QFont blockFont = ctx.fontRole == render_tokens::FontRole::Serif ? quoteFont : baseFont;
-            bcf.setFont(blockFont, QTextCharFormat::FontPropertiesAll);
-            bcf.setForeground(mColor ? *mColor : ctx.textColor);
+            if (ctx.fontRole != spec.base.font) {
+                bcf.setFont(ctx.fontRole == render_tokens::FontRole::Serif ? quoteFont : baseFont, QTextCharFormat::FontPropertiesAll);
+            }
             const QTextBlock blk = openTextBlock(bf, bcf);
-            if (listToAttach) listToAttach->add(blk);
             if (range) recordRange(*range, blk.blockNumber());
-            if (tb && scene) {
-                RenderScene::TaskBox copy = *tb;
-                copy.blockNumber = blk.blockNumber();
-                scene->taskBoxes.insert(blk.blockNumber(), copy);
+            if (scene) {
+                const qreal taskOrigin = tb ? tb->x : ctx.baseLeft;
+                scene->sizedBlocks.append(RenderScene::SizedBlock{blk.blockNumber(), render_roles::BlockScaleKind::Body, taskOrigin, tb != nullptr});
+                if (lm) {
+                    RenderScene::ListMarker copy = *lm;
+                    copy.blockNumber = blk.blockNumber();
+                    scene->listMarkers.insert(blk.blockNumber(), copy);
+                }
+                if (tb) {
+                    RenderScene::TaskBox copy = *tb;
+                    copy.blockNumber = blk.blockNumber();
+                    scene->taskBoxes.insert(blk.blockNumber(), copy);
+                }
             }
 
             InlineStyle st;
             st.fontRole = ctx.fontRole;
-            st.px = basePx;
-            st.color = ctx.inDoneTask ? spec.task.doneColor.resolve(pal) : ctx.textColor;
+            st.emFactor = 1.0;
+            st.inheritBodyFont = (ctx.fontRole == spec.base.font);
+            st.colorRole = ctx.inDoneTask ? render_roles::ColorRole::DoneTask : ctx.textColorRole;
             st.strike = ctx.inDoneTask && spec.task.doneStrike;
             emitInlines(inlines, st, ctx.inDoneTask, availW);
             pushAfter(paraAfter);
@@ -778,9 +816,8 @@ struct DocBuilder {
         // Spec §5.8: images are block-level — each image occupies its own
         // left-aligned block with image.before / image.after margin collapse,
         // and text before or after an image gets its own line.
-        const bool hasImg = paragraphHasImage(b.inlines);
-        if (!hasImg) {
-            emitTextSegment(b.inlines, attachList, markerColor, taskBox);
+        if (!paragraphHasImage(b.inlines)) {
+            emitTextSegment(b.inlines, marker, taskBox);
             return;
         }
 
@@ -800,7 +837,6 @@ struct DocBuilder {
                 textRun.clear();
                 return;
             }
-            // Trim whitespace adjacent to a split block image.
             while (!textRun.isEmpty() && textRun.front().type == ast::Inline::Type::Text) {
                 QString t = textRun.front().text;
                 while (!t.isEmpty() && t.front().isSpace()) t.remove(0, 1);
@@ -820,7 +856,7 @@ struct DocBuilder {
                 }
             }
             if (!textRun.isEmpty()) {
-                emitTextSegment(textRun, firstPart ? attachList : nullptr, firstPart ? markerColor : nullptr, firstPart ? taskBox : nullptr);
+                emitTextSegment(textRun, firstPart ? marker : nullptr, firstPart ? taskBox : nullptr);
                 firstPart = false;
             }
             textRun.clear();
@@ -828,8 +864,7 @@ struct DocBuilder {
 
         InlineStyle imgSt;
         imgSt.fontRole = ctx.fontRole;
-        imgSt.px = basePx;
-        imgSt.color = ctx.textColor;
+        imgSt.colorRole = ctx.textColorRole;
 
         for (const ast::Inline &n : b.inlines) {
             if (n.type == ast::Inline::Type::Image && isImageRenderedAsImage(n)) {
@@ -841,15 +876,19 @@ struct DocBuilder {
                 bf.setAlignment(Qt::AlignLeft);
                 bf.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
                 QTextCharFormat bcf;
-                bcf.setFont(baseFont, QTextCharFormat::FontPropertiesAll);
-                bcf.setForeground(firstPart && markerColor ? *markerColor : ctx.textColor);
                 const QTextBlock blk = openTextBlock(bf, bcf);
-                if (firstPart && attachList) attachList->add(blk);
                 if (range) recordRange(*range, blk.blockNumber());
-                if (firstPart && taskBox && scene) {
-                    RenderScene::TaskBox copy = *taskBox;
-                    copy.blockNumber = blk.blockNumber();
-                    scene->taskBoxes.insert(blk.blockNumber(), copy);
+                if (scene) {
+                    if (firstPart && marker) {
+                        RenderScene::ListMarker copy = *marker;
+                        copy.blockNumber = blk.blockNumber();
+                        scene->listMarkers.insert(blk.blockNumber(), copy);
+                    }
+                    if (firstPart && taskBox) {
+                        RenderScene::TaskBox copy = *taskBox;
+                        copy.blockNumber = blk.blockNumber();
+                        scene->taskBoxes.insert(blk.blockNumber(), copy);
+                    }
                 }
                 insertImageInline(n, imgSt, availW);
                 pushAfter(imgAfter);
@@ -873,7 +912,7 @@ struct DocBuilder {
         bcf.setProperty(QTextFormat::FontPixelSize, 1);
         const QTextBlock blk = openTextBlock(bf, bcf);
         if (range) recordRange(*range, blk.blockNumber());
-        if (scene) scene->rules.insert(blk.blockNumber(), RenderScene::RuleLine{blk.blockNumber(), h, R.color.resolve(pal)});
+        if (scene) scene->rules.insert(blk.blockNumber(), RenderScene::RuleLine{blk.blockNumber(), h, R.color});
         pushAfter(R.after.px(basePx));
     }
 
@@ -884,12 +923,17 @@ struct DocBuilder {
         bf.setBottomMargin(0);
         bf.setLeftMargin(ctx.baseLeft);
         bf.setLineHeight(px * baseLh, QTextBlockFormat::MinimumHeight);
-        QTextCharFormat cf;
-        cf.setFont(noticeFont, QTextCharFormat::FontPropertiesAll);
-        cf.setForeground(spec.notice.color.resolve(pal));
-        const QTextBlock blk = openTextBlock(bf, cf);
+        QTextCharFormat bcf;
+        bcf.setFont(noticeFont, QTextCharFormat::FontPropertiesAll);
+        const QTextBlock blk = openTextBlock(bf, bcf);
         if (range) recordRange(*range, blk.blockNumber());
-        cur.insertText(text, cf);
+        if (scene) scene->sizedBlocks.append(RenderScene::SizedBlock{blk.blockNumber(), render_roles::BlockScaleKind::Notice, ctx.baseLeft, false});
+        InlineStyle st;
+        st.fontRole = spec.base.font;
+        st.emFactor = spec.notice.size.px(1.0);
+        st.colorRole = render_roles::ColorRole::Notice;
+        st.inheritBodyFont = false;
+        insertStyledText(text, st);
         pushAfter(afterMargin);
     }
 
@@ -923,7 +967,6 @@ struct DocBuilder {
         const bool highlight = opts.render.syntaxHighlight && !b.lang.isEmpty() &&
                                b.lang.compare(QLatin1String("mermaid"), Qt::CaseInsensitive) != 0;
         const QString normLang = highlight ? code::fenceLanguage(QStringLiteral("```") + b.lang) : QString();
-        const QColor ink = pal.ink.color();
 
         QTextBlockFormat lineBf;
         lineBf.setTopMargin(0);
@@ -934,7 +977,6 @@ struct DocBuilder {
 
         QTextCharFormat baseCf;
         baseCf.setFont(codeBlockFont, QTextCharFormat::FontPropertiesAll);
-        baseCf.setForeground(ink);
 
         for (qsizetype i = 0; i < lines.size(); ++i) {
             if (i == 0) {
@@ -943,7 +985,8 @@ struct DocBuilder {
             } else {
                 cur.insertBlock(lineBf, baseCf);
             }
-            if (range) recordRange(*range, cur.block().blockNumber());
+            const int blkNum = cur.block().blockNumber();
+            if (range) recordRange(*range, blkNum);
             const QString &line = lines[i];
             if (line.isEmpty()) continue;
             if (!highlight) {
@@ -953,11 +996,13 @@ struct DocBuilder {
                 int pos = 0;
                 for (const code::Span &sp : spans) {
                     if (sp.start > pos) cur.insertText(line.mid(pos, sp.start - pos), baseCf);
+                    const auto role = syntaxColorRole(sp.token);
                     QTextCharFormat tc = baseCf;
-                    const QColor sc = syntaxColor(sp.token, opts.dark);
-                    if (sc.isValid()) tc.setForeground(sc);
                     if (sp.token == code::Comment) tc.setFontItalic(true);
+                    const int rel = cur.position() - cur.block().position();
                     cur.insertText(line.mid(sp.start, sp.length), tc);
+                    if (scene && role != render_roles::ColorRole::Default)
+                        scene->themedSpans[blkNum].append(RenderScene::ThemedSpan{rel, sp.length, role});
                     pos = sp.start + sp.length;
                 }
                 if (pos < line.size()) cur.insertText(line.mid(pos), baseCf);
@@ -967,7 +1012,7 @@ struct DocBuilder {
         const int frameLastBlock = cur.block().blockNumber();
         if (scene) {
             scene->frameCards.append(RenderScene::FrameCard{
-                frame, frameFirstBlock, frameLastBlock, CB.radius.px(codePx), CB.background.resolve(pal),
+                frame, frameFirstBlock, frameLastBlock, CB.radius.px(codePx), CB.background,
             });
         }
         cur.setPosition(frame->lastPosition() + 1);
@@ -994,18 +1039,19 @@ struct DocBuilder {
         tf.setBorderCollapse(true);
         tf.setBorder(TB.border.px(tblPx));
         tf.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-        tf.setBorderBrush(TB.borderColor.resolve(pal));
+        // Reserve border geometry via transparent brush; actual border and header
+        // background are painted in MarkdownView::paintUnderText so theme switches
+        // never mutate QTextTable formats.
+        tf.setBorderBrush(Qt::transparent);
         tf.setCellSpacing(0);
         tf.setCellPadding(padY);
         tf.setAlignment(Qt::AlignLeft);
 
         const int totalRows = 1 + int(b.rows.size());
         QTextTable *tbl = cur.insertTable(totalRows, cols, tf);
-        const QColor headBg = TB.headBackground.resolve(pal);
-        const QColor headFg = TB.headColor.resolve(pal);
-        const QColor bodyFg = pal.ink.color();
         const qreal extraSidePad = std::max(0.0, padX - padY);
         const qreal cellAvail = std::max<qreal>(40.0, (opts.columnWidth - ctx.baseLeft) / cols - 2.0 * padX);
+        int tblFirstBlock = -1, tblLastBlock = -1;
 
         auto cellAlignment = [&](int col) -> Qt::Alignment {
             if (col < 0 || col >= b.align.size()) return Qt::AlignLeft;
@@ -1022,7 +1068,6 @@ struct DocBuilder {
             QTextTableCell cell = tbl->cellAt(r, c);
             QTextTableCellFormat cf = cell.format().toTableCellFormat();
             cf.setVerticalAlignment(QTextCharFormat::AlignTop);
-            if (isHead) cf.setBackground(headBg);
             cell.setFormat(cf);
 
             cur = cell.firstCursorPosition();
@@ -1035,16 +1080,20 @@ struct DocBuilder {
             bf.setLineHeight(tblPx * TB.lineHeight, QTextBlockFormat::MinimumHeight);
             QTextCharFormat bcf;
             bcf.setFont(isHead ? tableHeadFont : tableFont, QTextCharFormat::FontPropertiesAll);
-            bcf.setForeground(isHead ? headFg : bodyFg);
             cur.setBlockFormat(bf);
             cur.setBlockCharFormat(bcf);
-            if (range) recordRange(*range, cur.block().blockNumber());
+            const int blkNum = cur.block().blockNumber();
+            if (tblFirstBlock < 0) tblFirstBlock = blkNum;
+            tblLastBlock = std::max(tblLastBlock, blkNum);
+            if (range) recordRange(*range, blkNum);
+            if (scene) scene->sizedBlocks.append(RenderScene::SizedBlock{blkNum, render_roles::BlockScaleKind::TableCell, 0.0, false});
 
             InlineStyle st;
             st.fontRole = spec.base.font;
-            st.px = tblPx;
+            st.emFactor = TB.size.px(1.0);
             st.weight = isHead ? TB.headWeight : QFont::Normal;
-            st.color = isHead ? headFg : bodyFg;
+            st.colorRole = isHead ? render_roles::ColorRole::TableHead : render_roles::ColorRole::Default;
+            st.inheritBodyFont = false;
             emitInlines(inlines, st, false, cellAvail);
         };
 
@@ -1055,6 +1104,9 @@ struct DocBuilder {
                 populateCell(r + 1, c, c < b.rows[r].size() ? b.rows[r][c] : QList<ast::Inline>{}, false);
         }
 
+        if (scene && tblFirstBlock >= 0) {
+            scene->tables.append(RenderScene::ThemedTable{tbl, tblFirstBlock, tblLastBlock, totalRows, cols, TB.border.px(tblPx), true});
+        }
         cur.setPosition(tbl->lastPosition() + 1);
         atFreshBlock = true;
         lastFrame = tbl;
@@ -1105,9 +1157,6 @@ struct DocBuilder {
             QTextLength(QTextLength::VariableLength, 0),
         });
         QTextTable *tbl = cur.insertTable(int(props.size()), 2, tf);
-
-        const QColor keyColor = PR.keyColor.resolve(pal);
-        const QColor valColor = pal.ink.color();
         const qreal lh = px * baseLh;
 
         for (int r = 0; r < props.size(); ++r) {
@@ -1120,22 +1169,28 @@ struct DocBuilder {
                 bf.setLeftMargin(c == 0 ? extraSide : 0.0);
                 bf.setRightMargin(c == 0 ? keyGap : extraSide);
                 bf.setLineHeight(lh, QTextBlockFormat::MinimumHeight);
-                QTextCharFormat tcf;
-                tcf.setFont(propsFont, QTextCharFormat::FontPropertiesAll);
-                tcf.setForeground(c == 0 ? keyColor : valColor);
+                QTextCharFormat bcf;
+                bcf.setFont(propsFont, QTextCharFormat::FontPropertiesAll);
                 cur.setBlockFormat(bf);
-                cur.setBlockCharFormat(tcf);
-                cur.insertText(c == 0 ? props[r].key : props[r].value, tcf);
+                cur.setBlockCharFormat(bcf);
+                const int blkNum = cur.block().blockNumber();
+                if (scene) scene->sizedBlocks.append(RenderScene::SizedBlock{blkNum, render_roles::BlockScaleKind::PropsCell, 0.0, false});
+
+                InlineStyle st;
+                st.fontRole = spec.base.font;
+                st.emFactor = PR.size.px(1.0);
+                st.colorRole = c == 0 ? render_roles::ColorRole::PropsKey : render_roles::ColorRole::Default;
+                st.inheritBodyFont = false;
+                insertStyledText(c == 0 ? props[r].key : props[r].value, st);
             }
         }
 
-        // Collapse the trailing empty block Qt inserts inside `outer` after `tbl`.
         cur.setPosition(tbl->lastPosition() + 1);
         const int propsLastBlock = cur.block().blockNumber();
         collapseCurrentEmptyBlock();
         if (scene) {
             scene->frameCards.append(RenderScene::FrameCard{
-                outer, propsFirstBlock, propsLastBlock, PR.radius.px(px), PR.background.resolve(pal),
+                outer, propsFirstBlock, propsLastBlock, PR.radius.px(px), PR.background,
             });
         }
 
@@ -1152,11 +1207,11 @@ struct DocBuilder {
         Context sub = ctx;
         sub.baseLeft = ctx.baseLeft + Q.padLeft.px(basePx);
         sub.fontRole = Q.font;
-        sub.textColor = Q.color.resolve(pal);
+        sub.textColorRole = render_roles::ColorRole::Ink2;
         sub.inList = false;
 
         Range qr;
-        for (const ast::Block &child : b.children) emitBlock(child, sub, &qr, nullptr, nullptr, nullptr);
+        for (const ast::Block &child : b.children) emitBlock(child, sub, &qr, nullptr, nullptr);
         if (qr.first >= 0) {
             if (parentRange) {
                 recordRange(*parentRange, qr.first);
@@ -1164,7 +1219,7 @@ struct DocBuilder {
             }
             if (scene) {
                 scene->quotes.append(RenderScene::QuoteBar{
-                    qr.first, qr.last, barX, Q.bar.px(basePx), Q.barColor.resolve(pal),
+                    qr.first, qr.last, barX, Q.bar.px(basePx), Q.barColor,
                 });
             }
         }
@@ -1179,14 +1234,11 @@ struct DocBuilder {
 
         const qreal listIndent = L.indent.px(basePx);
         const qreal itemGap = L.itemGap.px(basePx);
-        const QColor markerColor = L.marker.resolve(pal);
 
-        QTextList *activeList = nullptr;
         for (int i = 0; i < b.items.size(); ++i) {
             const ast::Item &it = b.items[i];
             pushBefore(itemGap);
             if (it.isTask) {
-                activeList = nullptr; // ordered list resumes with start = b.start + nextIdx
                 const qreal boxSize = T.box.px(basePx);
                 const qreal taskGap = T.gap.px(basePx);
                 const qreal boxX = ctx.baseLeft;
@@ -1197,14 +1249,6 @@ struct DocBuilder {
                 tb.checked = it.checked;
                 tb.interactive = opts.render.interactiveTasks;
                 tb.x = boxX;
-                tb.topOffset = T.boxTop.px(basePx);
-                tb.size = boxSize;
-                tb.radius = T.radius.px(basePx);
-                tb.border = T.border.px(basePx);
-                tb.borderColor = T.borderColor.resolve(pal);
-                tb.checkedColor = T.checked.resolve(pal);
-                tb.checkColor = T.check.resolve(pal);
-                tb.surfaceColor = pal.surface.color();
 
                 bool boxPlaced = false;
                 for (const ast::Block &child : it.children) {
@@ -1213,14 +1257,12 @@ struct DocBuilder {
                     sub.listDepth = ctx.listDepth + 1;
                     sub.inList = true;
                     sub.listTight = b.tight;
-                    // Done styling applies ONLY to the task's own blocks, not nested lists (spec §5.3).
                     sub.inDoneTask = it.checked && child.type != ast::Block::Type::List;
                     const RenderScene::TaskBox *passBox = (!boxPlaced && child.type == ast::Block::Type::Paragraph) ? &tb : nullptr;
                     if (passBox) boxPlaced = true;
-                    emitBlock(child, sub, parentRange, nullptr, nullptr, passBox);
+                    emitBlock(child, sub, parentRange, nullptr, passBox);
                 }
                 if (!boxPlaced) {
-                    // Empty task item still shows its checkbox.
                     ast::Block emptyP{.type = ast::Block::Type::Paragraph};
                     Context sub = ctx;
                     sub.baseLeft = textLeft;
@@ -1228,50 +1270,28 @@ struct DocBuilder {
                     sub.inList = true;
                     sub.listTight = b.tight;
                     sub.inDoneTask = it.checked;
-                    emitParagraph(emptyP, sub, parentRange, nullptr, nullptr, &tb);
+                    emitParagraph(emptyP, sub, parentRange, nullptr, &tb);
                 }
             } else {
-                // Regular list item. First block joins activeList (with QTextList indent=1
-                // on top of ctx.baseLeft so bullet/number sits inside [baseLeft, baseLeft+indent));
-                // continuation blocks and nested lists align at ctx.baseLeft + listIndent.
-                bool firstBlock = true;
+                // Custom-drawn markers (unordered dots centered on first-line x-height,
+                // ordered decimals baseline-aligned) avoid QTextList vertical-offset
+                // quirks, eliminate QTextList object overhead, and recolor in place.
+                RenderScene::ListMarker lm;
+                lm.x = b.ordered ? (ctx.baseLeft + listIndent - 7.0) : (ctx.baseLeft + listIndent - 13.0);
+                lm.depth = ctx.listDepth;
+                if (b.ordered) lm.orderedText = QString::number(b.start + i) + u'.';
+                lm.color = L.marker;
+                bool markerPlaced = false;
                 for (const ast::Block &child : it.children) {
-                    const bool canAttach = firstBlock && (child.type == ast::Block::Type::Paragraph || child.type == ast::Block::Type::Heading);
-                    if (canAttach) {
-                        if (!activeList) {
-                            QTextListFormat lf;
-                            lf.setStyle(b.ordered ? QTextListFormat::ListDecimal : QTextListFormat::ListDisc);
-                            lf.setIndent(1);
-                            if (b.ordered) lf.setStart(b.start + i);
-                            // Create the list on the emitted block below.
-                            Context sub = ctx;
-                            sub.baseLeft = ctx.baseLeft;
-                            sub.listDepth = ctx.listDepth + 1;
-                            sub.inList = true;
-                            sub.listTight = b.tight;
-                            sub.inDoneTask = false;
-                            emitBlock(child, sub, parentRange, nullptr, &markerColor, nullptr);
-                            activeList = cur.createList(lf);
-                        } else {
-                            Context sub = ctx;
-                            sub.baseLeft = ctx.baseLeft;
-                            sub.listDepth = ctx.listDepth + 1;
-                            sub.inList = true;
-                            sub.listTight = b.tight;
-                            sub.inDoneTask = false;
-                            emitBlock(child, sub, parentRange, activeList, &markerColor, nullptr);
-                        }
-                        firstBlock = false;
-                    } else {
-                        Context sub = ctx;
-                        sub.baseLeft = ctx.baseLeft + listIndent;
-                        sub.listDepth = ctx.listDepth + 1;
-                        sub.inList = true;
-                        sub.listTight = b.tight;
-                        sub.inDoneTask = false;
-                        emitBlock(child, sub, parentRange, nullptr, nullptr, nullptr);
-                        firstBlock = false;
-                    }
+                    Context sub = ctx;
+                    sub.baseLeft = ctx.baseLeft + listIndent;
+                    sub.listDepth = ctx.listDepth + 1;
+                    sub.inList = true;
+                    sub.listTight = b.tight;
+                    sub.inDoneTask = false;
+                    const bool canMark = !markerPlaced && (child.type == ast::Block::Type::Paragraph || child.type == ast::Block::Type::Heading);
+                    emitBlock(child, sub, parentRange, canMark ? &lm : nullptr, nullptr);
+                    if (canMark) markerPlaced = true;
                 }
             }
             pushAfter(itemGap);
@@ -1280,31 +1300,32 @@ struct DocBuilder {
     }
 
     void emitHtmlBlock(const ast::Block &b, const Context &ctx, Range *range) {
-        // L1 fallback: raw HTML block shown literally in muted color (spec §6).
         QTextBlockFormat bf;
         bf.setTopMargin(consumeTopMargin(spec.paragraph.before.px(basePx)));
         bf.setBottomMargin(0);
         bf.setLeftMargin(ctx.baseLeft);
         bf.setLineHeight(basePx * baseLh, QTextBlockFormat::MinimumHeight);
-        QTextCharFormat cf;
-        cf.setFont(baseFont, QTextCharFormat::FontPropertiesAll);
-        cf.setForeground(pal.muted.color());
-        const QTextBlock blk = openTextBlock(bf, cf);
+        QTextCharFormat bcf;
+        const QTextBlock blk = openTextBlock(bf, bcf);
         if (range) recordRange(*range, blk.blockNumber());
+        if (scene) scene->sizedBlocks.append(RenderScene::SizedBlock{blk.blockNumber(), render_roles::BlockScaleKind::Body, ctx.baseLeft, false});
         QString literal = b.text;
         literal.replace(u'\n', QChar::LineSeparator);
-        cur.insertText(literal, cf);
+        InlineStyle st;
+        st.fontRole = spec.base.font;
+        st.colorRole = render_roles::ColorRole::Muted;
+        insertStyledText(literal, st);
         pushAfter(spec.paragraph.after.px(basePx));
     }
 
-    void emitBlock(const ast::Block &b, const Context &ctx, Range *range, QTextList *attachList, const QColor *markerColor,
-                   const RenderScene::TaskBox *taskBox) {
+    void emitBlock(const ast::Block &b, const Context &ctx, Range *range,
+                   const RenderScene::ListMarker *marker, const RenderScene::TaskBox *taskBox) {
         switch (b.type) {
         case ast::Block::Type::Heading:
-            emitHeading(b, ctx, range, attachList, markerColor);
+            emitHeading(b, ctx, range, marker);
             break;
         case ast::Block::Type::Paragraph:
-            emitParagraph(b, ctx, range, attachList, markerColor, taskBox);
+            emitParagraph(b, ctx, range, marker, taskBox);
             break;
         case ast::Block::Type::Blockquote:
             emitBlockquote(b, ctx, range);
@@ -1330,6 +1351,8 @@ struct DocBuilder {
     void build(const ast::Doc &astDoc) {
         doc->setUndoRedoEnabled(false);
         doc->clear();
+        doc->setProperty("ivyDark", opts.dark);
+        doc->setProperty("ivyBasePx", basePx);
         doc->setIndentWidth(spec.list.indent.px(basePx));
         doc->setDefaultFont(baseFont);
         QTextOption opt = doc->defaultTextOption();
@@ -1343,7 +1366,7 @@ struct DocBuilder {
         Context root;
         root.baseLeft = 0.0;
         root.fontRole = spec.base.font;
-        root.textColor = spec.base.color.resolve(pal);
+        root.textColorRole = render_roles::ColorRole::Default;
 
         if (astDoc.locked) {
             const QString msg = opts.zh ? QStringLiteral("🔒 这篇笔记已用密码保护。")
@@ -1356,13 +1379,13 @@ struct DocBuilder {
                 h.level = 1;
                 h.slug = ast::slug(opts.title);
                 h.inlines.append(ast::Inline{.type = ast::Inline::Type::Text, .text = opts.title});
-                emitHeading(h, root, nullptr, nullptr, nullptr);
+                emitHeading(h, root, nullptr, nullptr);
             }
             if (opts.render.showProperties && !astDoc.properties.isEmpty()) {
                 emitProperties(astDoc.properties);
             }
             for (const ast::Block &b : astDoc.children) {
-                emitBlock(b, root, nullptr, nullptr, nullptr, nullptr);
+                emitBlock(b, root, nullptr, nullptr, nullptr);
             }
         }
 
@@ -1372,6 +1395,8 @@ struct DocBuilder {
                       [](const RenderScene::QuoteBar &a, const RenderScene::QuoteBar &b) { return a.firstBlock < b.firstBlock; });
             std::sort(scene->frameCards.begin(), scene->frameCards.end(),
                       [](const RenderScene::FrameCard &a, const RenderScene::FrameCard &b) { return a.firstBlock < b.firstBlock; });
+            std::sort(scene->tables.begin(), scene->tables.end(),
+                      [](const RenderScene::ThemedTable &a, const RenderScene::ThemedTable &b) { return a.firstBlock < b.firstBlock; });
         }
         cur.endEditBlock();
     }
@@ -1534,6 +1559,30 @@ QString blocksToHtml(const QList<ast::Block> &blocks, const RenderOptions &opts)
 
 } // namespace
 
+QColor resolveColorRole(render_roles::ColorRole role, const render_tokens::ProseSpec &spec, bool dark) {
+    const render_tokens::Palette &pal = dark ? render_tokens::kDark : render_tokens::kLight;
+    using render_roles::ColorRole;
+    switch (role) {
+    case ColorRole::Default: return pal.ink.color();
+    case ColorRole::Ink2: return spec.blockquote.color.resolve(pal);
+    case ColorRole::Muted: return pal.muted.color();
+    case ColorRole::Faint: return spec.list.marker.resolve(pal);
+    case ColorRole::Link: return spec.link.color.resolve(pal);
+    case ColorRole::WikiMissing: return spec.wikiMissing.color.resolve(pal);
+    case ColorRole::DoneTask: return spec.task.doneColor.resolve(pal);
+    case ColorRole::TableHead: return spec.table.headColor.resolve(pal);
+    case ColorRole::Notice: return spec.notice.color.resolve(pal);
+    case ColorRole::PropsKey: return spec.properties.keyColor.resolve(pal);
+    case ColorRole::SynKeyword: return dark ? QColor(198, 160, 246) : QColor(138, 63, 168);
+    case ColorRole::SynType: return dark ? QColor(130, 190, 236) : QColor(30, 100, 168);
+    case ColorRole::SynString: return dark ? QColor(152, 204, 150) : QColor(36, 122, 66);
+    case ColorRole::SynNumber: return dark ? QColor(232, 180, 120) : QColor(176, 92, 20);
+    case ColorRole::SynComment: return dark ? QColor(118, 125, 133) : QColor(140, 147, 154);
+    case ColorRole::SynFunction: return dark ? QColor(122, 206, 214) : QColor(22, 110, 128);
+    }
+    return pal.ink.color();
+}
+
 void ensureInlineObjectHandler(QTextDocument *doc) {
     if (!doc || !doc->documentLayout()) return;
     if (doc->documentLayout()->handlerForObject(render_objects::kDueChip)) return;
@@ -1544,26 +1593,9 @@ void ensureInlineObjectHandler(QTextDocument *doc) {
 }
 
 QFont proseFontForRole(render_tokens::FontRole role, qreal px, int weight, qreal letterSpacing) {
-    static const QStringList sansFamilies = [] {
-        QStringList l = resolveFontStack(render_tokens::kFontSans, QStringLiteral("sans-serif"));
-        if (l.size() <= 1) {
-            if (QCoreApplication::instance()) {
-                const QString appFam = QApplication::font().family();
-                if (!appFam.isEmpty()) l.prepend(appFam);
-            }
-        }
-        return l;
-    }();
-    static const QStringList serifFamilies = [] {
-        return resolveFontStack(render_tokens::kFontSerif, QStringLiteral("serif"));
-    }();
-    static const QStringList monoFamilies = [] {
-        QStringList l = resolveFontStack(render_tokens::kFontMono, QString());
-        const QString sysFixed = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
-        if (!sysFixed.isEmpty() && !l.contains(sysFixed, Qt::CaseInsensitive)) l << sysFixed;
-        l << QStringLiteral("monospace");
-        return l;
-    }();
+    static const QStringList sansFamilies = fullFontStack(render_tokens::kFontSans);
+    static const QStringList serifFamilies = fullFontStack(render_tokens::kFontSerif);
+    static const QStringList monoFamilies = fullFontStack(render_tokens::kFontMono);
     QFont f;
     switch (role) {
     case render_tokens::FontRole::Serif:
@@ -1602,6 +1634,92 @@ void buildMarkdownDocument(QTextDocument *doc, const ast::Doc &astDoc, const Doc
     if (scene) scene->clear();
     DocBuilder builder(doc, opts, scene);
     builder.build(astDoc);
+}
+
+void relayoutTypographyInPlace(QTextDocument *doc, const RenderScene &scene, render_tokens::Variant variant,
+                               qreal basePx, qreal lineHeightOverride, qreal letterSpacing) {
+    if (!doc) return;
+    const auto &spec = render_tokens::specFor(variant);
+    const qreal px = basePx > 0.0 ? basePx : spec.base.size;
+    const qreal lh = lineHeightOverride > 0.0 ? lineHeightOverride : spec.base.lineHeight;
+    const qreal taskTextDelta = spec.task.box.px(px) + spec.task.gap.px(px);
+
+    doc->setProperty("ivyBasePx", px);
+    doc->setDefaultFont(proseFontForRole(spec.base.font, px, QFont::Normal, letterSpacing));
+
+    // Pre-build the 10 reusable block formats and walk blocks linearly (O(N))
+    // instead of calling findBlockByNumber (O(N log N)) and constructing formats per block.
+    std::array<QTextBlockFormat, 10> kindFormats;
+    for (int k = 0; k < 10; ++k) {
+        kindFormats[size_t(k)].setLineHeight(
+            lineHeightForBlockKind(render_roles::BlockScaleKind(k), spec, px, lh),
+            QTextBlockFormat::MinimumHeight);
+    }
+
+    QHash<quint64, QTextCharFormat> spanFormats;
+    auto spanFormatFor = [&](render_tokens::FontRole role, qreal emFactor) -> const QTextCharFormat & {
+        const bool isMono = (role == render_tokens::FontRole::Mono);
+        const int fpx = std::max(1, qRound(px * emFactor));
+        const quint64 key = (quint64(fpx) << 1) | quint64(isMono ? 1 : 0);
+        auto it = spanFormats.find(key);
+        if (it == spanFormats.end()) {
+            QTextCharFormat cf;
+            cf.setProperty(QTextFormat::FontPixelSize, fpx);
+            if (!isMono) {
+                if (qFuzzyIsNull(letterSpacing)) {
+                    cf.setFontLetterSpacingType(QFont::PercentageSpacing);
+                    cf.setFontLetterSpacing(100.0);
+                } else {
+                    cf.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+                    cf.setFontLetterSpacing(letterSpacing);
+                }
+            }
+            it = spanFormats.insert(key, cf);
+        }
+        return *it;
+    };
+
+    QTextCursor cur(doc);
+    cur.beginEditBlock();
+    QTextBlock blk = doc->begin();
+    int curNum = 0;
+    auto advanceTo = [&](int target) -> bool {
+        if (target < curNum) {
+            blk = doc->findBlockByNumber(target);
+            curNum = blk.isValid() ? blk.blockNumber() : -1;
+            return blk.isValid();
+        }
+        while (blk.isValid() && curNum < target) {
+            blk = blk.next();
+            ++curNum;
+        }
+        return blk.isValid() && curNum == target;
+    };
+
+    for (const RenderScene::SizedBlock &sb : scene.sizedBlocks) {
+        if (!advanceTo(sb.blockNumber)) continue;
+        cur.setPosition(blk.position());
+        if (sb.isTask) {
+            QTextBlockFormat bf = kindFormats[size_t(int(sb.kind))];
+            bf.setLeftMargin(sb.baseLeft + taskTextDelta);
+            cur.mergeBlockFormat(bf);
+        } else {
+            cur.mergeBlockFormat(kindFormats[size_t(int(sb.kind))]);
+        }
+    }
+
+    blk = doc->begin();
+    curNum = 0;
+    for (const RenderScene::ScaledSpan &sp : scene.scaledSpans) {
+        if (!advanceTo(sp.blockNumber)) continue;
+        const int start = blk.position() + sp.startPos;
+        const int end = std::min(blk.position() + blk.length() - 1, start + sp.length);
+        if (end <= start) continue;
+        cur.setPosition(start);
+        cur.setPosition(end, QTextCursor::KeepAnchor);
+        cur.mergeCharFormat(spanFormatFor(sp.role, sp.emFactor));
+    }
+    cur.endEditBlock();
 }
 
 bool isSafeExternalUrl(const QString &url) {

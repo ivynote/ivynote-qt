@@ -111,6 +111,7 @@ doc        { type:"doc", version:1, locked?:true, properties?:[{key,value}], chi
 ### 4.3 字体
 
 - `font.sans`/`serif`/`mono` 是回退链，各端取本机第一个存在的字体，链末是通用族。
+- 中文字形必须跟随所在的族：衬线标题和引用里的汉字用衬线中文字体（宋体类），不能落到无衬线中文字体上。链中同时列出各平台的名字（如 Linux 上的 `Noto Serif CJK SC`），原生端设置回退时按族分别处理（Qt 用 `QFont::setFamilies` 加 `setStyleHint(QFont::Serif)`）。
 - 字重只用 400、600、700。字形差异可以接受，回退顺序必须遵守。
 
 ### 4.4 基准字号与变体
