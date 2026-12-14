@@ -12,7 +12,6 @@
 #include "ui/toast.h"
 #include "ui/vaultdialog.h"
 #include "ui/widgets.h"
-#include "render_tokens.h"
 #include "vault/backup.h"
 #include "vault/files.h"
 #include "vault/session.h"
@@ -792,10 +791,7 @@ QWidget *SettingsDialog::aboutTab() {
     tag->setAlignment(Qt::AlignHCenter);
     col->addWidget(tag);
     // Which ivynote the shared rendering core (spec/render) comes from.
-    auto *core = mutedLabel(T("内核 %1 · 渲染规范 v%2")
-                                .arg(QStringLiteral(IVY_CORE_DESCRIBE))
-                                .arg(render_tokens::kVersion),
-                            w, 11.5);
+    auto *core = mutedLabel(T("内核 %1").arg(QStringLiteral(IVY_CORE_DESCRIBE)), w, 11.5);
     core->setObjectName(QStringLiteral("aboutCoreVersion"));
     core->setAlignment(Qt::AlignHCenter);
     core->setTextInteractionFlags(Qt::TextSelectableByMouse);

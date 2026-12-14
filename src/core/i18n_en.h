@@ -120,7 +120,7 @@ inline constexpr Pair kEnglish[] = {
     {"关闭", "Close"},
     {"关于", "About"},
     {"关于常青笔记", "About Ivynote"},
-    {"内核 %1 · 渲染规范 v%2", "Core %1 · Render spec v%2"},
+    {"内核 %1", "Core %1"},
     {"过期时间", "expires"},
     {"行内代码", "Inline code"},
     {"琥珀", "Amber"},
