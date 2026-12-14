@@ -217,4 +217,4 @@ doc        { type:"doc", version:1, locked?:true, properties?:[{key,value}], chi
 
 1. 只改 `tokens.json` 或 `ast.ts`，然后运行生成脚本（改到观感时也重新生成基准截图）：`node client/packages/ui/scripts/gen-render-css.mjs`，以及 `UPDATE_FIXTURES=1 npx vitest run ast`（在 `client/packages/core` 下运行）。
 2. 改到 AST 结构时提升 `version`，并在本文记录变化。
-3. 原生仓库同步本目录，跑通用例，再发布。
+3. 原生仓库（ivynote-qt、ivynote-apple）的每个 `make` 构建目标都会先跑 `make sync-spec`，把本目录（不含 `tools/`）同步到各自的 `spec/render/`。源按顺序取：同级目录 `../ivynote`，然后是 GitHub 上的 `ivynote@main`（用 `IVYNOTE_SPEC_REF` 指定版本），最后是已提交的副本。CI 通过 `IVYNOTE_SPEC_TOKEN` secret 拉取本仓库，发布 tag 时拉取失败直接报错。合并规范改动后，原生仓库下一次构建就会用上；同步出的改动连同用例结果一起提交。
