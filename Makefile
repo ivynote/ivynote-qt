@@ -21,17 +21,20 @@ MACOS_ARCHS ?=
 MACOS_DEPLOYMENT_TARGET ?= 12.0
 UNAME_S := $(shell uname -s)
 
-# Every build first syncs the shared render spec from ivynote (see
-# scripts/sync-render-spec.sh): ../ivynote if present, else ivynote@IVYNOTE_SPEC_REF
-# from GitHub, else the vendored copy. IVYNOTE_SPEC_SYNC=0 skips it.
+# Every build first syncs the shared render spec from ivynote into spec/render/
+# and stamps spec/render/VERSION (see scripts/sync-render-spec.sh): ../ivynote if
+# present, else ivynote@IVYNOTE_SPEC_REF from GitHub. Commit spec/render with
+# your change. With CI set (or IVYNOTE_SPEC_SYNC=0) it only checks the committed
+# copy against the stamp, so CI and release builds ship exactly what is committed.
 IVYNOTE_SPEC_REF ?= main
 export IVYNOTE_SPEC_REF
 
-.PHONY: appimage-tools appimage dmg help build debug configure run test test-integration install clean rebuild sync-spec
+.PHONY: appimage-tools appimage dmg help build debug configure run test test-integration install clean rebuild sync-spec check-spec
 
 help:
 	@echo "make build              Release build in $(BUILD_DIR)/"
 	@echo "make sync-spec          Sync spec/render from ivynote (every build does this first)"
+	@echo "make check-spec         Check spec/render matches spec/render/VERSION"
 	@echo "make appimage [VERSION=x.y.z]  Build, test and package Linux AppImage into $(OUT_DIR)/"
 	@echo "make appimage-tools     Download missing AppImage packaging tools"
 	@echo "make dmg [VERSION=x.y.z]       Build, test and package macOS DMG into $(OUT_DIR)/"
@@ -44,6 +47,9 @@ help:
 
 sync-spec:
 	bash scripts/sync-render-spec.sh
+
+check-spec:
+	bash scripts/sync-render-spec.sh --check
 
 $(BUILD_DIR)/CMakeCache.txt: | sync-spec
 	cmake -S . -B $(BUILD_DIR) -G "$(GENERATOR)" -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \

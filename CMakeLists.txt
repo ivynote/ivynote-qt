@@ -55,6 +55,25 @@ add_custom_command(
 )
 add_custom_target(ivy_render_tokens DEPENDS "${IVY_RENDER_TOKENS_HEADER}")
 
+# The ivynote version the render spec comes from (spec/render/VERSION), shown in
+# About. Re-read whenever the stamp changes.
+set(IVY_SPEC_STAMP "${CMAKE_CURRENT_SOURCE_DIR}/spec/render/VERSION")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${IVY_SPEC_STAMP}")
+set(IVY_CORE_DESCRIBE "unknown")
+set(IVY_CORE_COMMIT "unknown")
+if(EXISTS "${IVY_SPEC_STAMP}")
+    file(STRINGS "${IVY_SPEC_STAMP}" _ivy_stamp REGEX "^(describe|commit)=")
+    foreach(_line IN LISTS _ivy_stamp)
+        if(_line MATCHES "^describe=(.+)$")
+            set(IVY_CORE_DESCRIBE "${CMAKE_MATCH_1}")
+        elseif(_line MATCHES "^commit=(.+)$")
+            set(IVY_CORE_COMMIT "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+endif()
+configure_file(cmake/core_version.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/core_version.h" @ONLY)
+message(STATUS "Render spec from ivynote ${IVY_CORE_DESCRIBE}")
+
 # Everything except main.cpp, so the tests can link the same code.
 add_library(ivycore STATIC
     src/core/models.cpp

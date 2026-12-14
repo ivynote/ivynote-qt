@@ -22,6 +22,7 @@ on:
       - "CMakeLists.txt"
       - "Makefile"
       - "scripts/sync-render-spec.sh"
+      - "spec/**"
   workflow_dispatch:
 
 permissions:
@@ -35,12 +36,6 @@ env:
   QT_VERSION: "6.8.3"
   QTKEYCHAIN_VERSION: "0.15.0"
   FCITX5_QT_VERSION: "5.1.9"
-  # `make` syncs spec/render from ivynote/ivynote (private) before building.
-  # IVYNOTE_SPEC_TOKEN: a token with read access to ivynote/ivynote contents.
-  # Without it builds fall back to the vendored spec/render with a warning;
-  # release tags fail instead, so a release never ships a stale spec.
-  IVYNOTE_SPEC_TOKEN: ${{ secrets.IVYNOTE_SPEC_TOKEN }}
-  IVYNOTE_SPEC_STRICT: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
 
 jobs:
   meta:
@@ -249,7 +244,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --install $env:RUNNER_TEMP\qtkeychain\build
 
-      # Same `make build` as local development (spec sync + CMake). GNU make
+      # Same `make build` as local development; in CI its spec step only checks
+      # the committed spec/render against its VERSION stamp. GNU make
       # recipes need a POSIX shell, so this step runs in Git Bash.
       - name: Build
         shell: bash

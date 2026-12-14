@@ -15,6 +15,7 @@
 #include <QPushButton>
 #include <QToolButton>
 #include "core/i18n.h"
+#include "core_version.h"
 #include "ui/markdownview.h"
 #include "core/markdown.h"
 #include <QTextTable>
@@ -1076,6 +1077,16 @@ private slots:
         QVERIFY(html.contains(QLatin1String("ivy-task:0")));
         QVERIFY(html.contains(QLatin1String("ivy-task:1")));
         QVERIFY(html.contains(QLatin1String("class=\"file\"")));
+    }
+
+    void aboutShowsCoreVersion() {
+        SettingsDialog dlg(nullptr);
+        dlg.showAboutTab();
+        auto *core = dlg.findChild<QLabel *>(QStringLiteral("aboutCoreVersion"));
+        QVERIFY(core);
+        QVERIFY(core->text().contains(QStringLiteral(IVY_CORE_DESCRIBE)));
+        QVERIFY(QStringLiteral(IVY_CORE_DESCRIBE) != QLatin1String("unknown"));
+        QVERIFY(core->toolTip().contains(QStringLiteral(IVY_CORE_COMMIT)));
     }
 
     void aboutCheckUpdateButton() {

@@ -88,7 +88,7 @@ make test       # 构建并运行全部测试
 make install PREFIX=$HOME/.local
 ```
 
-`make` 只是包装 CMake，等价于 `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build`，但每次构建前会先跑 `make sync-spec`：从 ivynote 同步共享渲染规范到 `spec/render/`（优先用同级目录 `../ivynote`，否则从 GitHub 拉 `ivynote@main`，需要 `gh auth login` 或 `IVYNOTE_SPEC_TOKEN`；都拿不到时用仓库里已提交的副本并给出警告）。`IVYNOTE_SPEC_REF=<ref>` 指定版本，`IVYNOTE_SPEC_SYNC=0` 跳过同步。同步后 `spec/render/` 有改动时请一并提交。
+`make` 只是包装 CMake，等价于 `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build`，但每次构建前会先跑 `make sync-spec`：把 ivynote 的共享渲染规范（内核）同步到 `spec/render/`，并在 `spec/render/VERSION` 记下它来自 ivynote 的哪个版本和 commit（关于页会显示）。来源依次是同级目录 `../ivynote`、GitHub 上的 `ivynote@main`（需要 `gh auth login` 或 `IVYNOTE_SPEC_TOKEN`；`IVYNOTE_SPEC_REF=<ref>` 指定版本），都拿不到时沿用已提交的副本。同步出改动时和代码一起提交。CI 和发布构建不联网拉取，只用已提交的副本，并用 `make check-spec` 校验它和 VERSION 一致，所以发布的就是提交里锁定的那一版。
 
 ### Qt Creator / VS Code
 
