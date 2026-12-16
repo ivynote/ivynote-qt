@@ -15,6 +15,7 @@
 #include <QPushButton>
 #include <QToolButton>
 #include "core/i18n.h"
+#include "core_version.h"
 #include "ui/markdownview.h"
 #include "core/markdown.h"
 #include <QTextTable>
@@ -43,6 +44,9 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QFontDatabase>
+#include <QFontInfo>
+#include <QGlyphRun>
 #include <QClipboard>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -832,46 +836,48 @@ private slots:
     }
 
     void viewTaskLists() {
+        MarkdownView v;
+        v.resize(700, 600);
         RenderOptions o;
-        o.forView = true;
         o.interactiveTasks = true;
-        const QString html = renderMarkdown(QStringLiteral("- [ ] a\n- [x] b\n  - [ ] c\n- plain\n\n---\n\n```\nx\n```"), o);
-        // Rows instead of list items: no bullet next to the box.
-        QVERIFY(!html.contains(QLatin1String("<li")));
-        QVERIFY(html.contains(QLatin1String("ivy-check:0")));
-        QVERIFY(html.contains(QLatin1String("ivy-check:1")));
-        QVERIFY(html.contains(QLatin1String("ivy-task:2")));
-        QVERIFY(html.contains(QLatin1String("class=\"td\""))); // done item muted and struck
-        QVERIFY(html.contains(QLatin1String("class=\"hr\"")));
-        QVERIFY(html.contains(QLatin1String("<pre><code>x</code></pre>")));
+        v.setMarkdown(QStringLiteral("- [ ] a\n- [x] b\n  - [ ] c\n- plain\n\n---\n\n```\nx\n```"), o);
+        const RenderScene &sc = v.scene();
+        QCOMPARE(sc.taskBoxes.size(), 3);
+        QCOMPARE(sc.rules.size(), 1);
+        QCOMPARE(sc.frameCards.size(), 1);
+        bool saw0 = false, saw1Done = false, saw2 = false;
+        for (const auto &tb : sc.taskBoxes) {
+            if (tb.taskIndex == 0 && !tb.checked) saw0 = true;
+            if (tb.taskIndex == 1 && tb.checked) saw1Done = true;
+            if (tb.taskIndex == 2 && !tb.checked) saw2 = true;
+        }
+        QVERIFY(saw0 && saw1Done && saw2);
         // Plain HTML for the clipboard keeps ordinary lists.
         QVERIFY(renderMarkdown(QStringLiteral("- [x] b")).contains(QLatin1String("<li")));
         QVERIFY(renderMarkdown(QStringLiteral("- [x] b")).contains(QStringLiteral("☑")));
     }
 
     void viewKeepsLineBreaksAndStylesMarkers() {
+        MarkdownView v;
+        v.resize(700, 600);
         RenderOptions o;
-        o.forView = true;
-        // A line break in the source stays one, as the live editor shows it.
-        const QString soft = renderMarkdown(QStringLiteral("one\ntwo\n\n> a\n> b\n\n- x\n  - y"), o);
-        QVERIFY(soft.contains(QLatin1String("one<br>two")));
-        QVERIFY(soft.contains(QLatin1String("a<br>b")));
-        QVERIFY(!soft.contains(QLatin1String("x<br>")));          // no break before a nested list
-        QVERIFY(!renderMarkdown(QStringLiteral("one\ntwo")).contains(QLatin1String("<br>"))); // clipboard HTML unchanged
-        QVERIFY(!renderMarkdown(QStringLiteral("a  \nb"), o).contains(QLatin1String("<br><br>")));
-        // Task markers keep their text (QString::replace has no \\0).
-        const QString tasks = renderMarkdown(QStringLiteral("- [ ] a 🔁 every week\n- [x] b ✅ 2026-01-02"), o);
-        QVERIFY(tasks.contains(QStringLiteral("every week</span>")));
-        QVERIFY(tasks.contains(QStringLiteral("2026-01-02</span>")));
-        QVERIFY(!tasks.contains(QLatin1String("\\0")));
-        // Strikethrough Qt can draw; fenced code colored like the editor.
-        QVERIFY(renderMarkdown(QStringLiteral("~~gone~~"), o).contains(QLatin1String("<s>gone</s>")));
-        const QString code = renderMarkdown(QStringLiteral("```cpp\nint x = 1; // n\n```"), o);
-        QVERIFY(code.contains(QLatin1String("<span class=\"sx-t\">int</span>")));
-        QVERIFY(code.contains(QLatin1String("<span class=\"sx-n\">1</span>")));
-        QVERIFY(code.contains(QLatin1String("<span class=\"sx-c\">// n</span>")));
-        // Nested bullets change shape by depth.
-        QVERIFY(soft.contains(QStringLiteral("◦")));
+        // Soft break joins with a space per spec §2.4 rule 2; hard break creates LineSeparator.
+        v.setMarkdown(QStringLiteral("one\ntwo\n\na  \nb\n\n> q1\n>\n> > q2\n\n~~gone~~\n\n```cpp\nint x = 1; // n\n```"), o);
+        const QString plain = v.document()->toPlainText();
+        QVERIFY(plain.contains(QLatin1String("one two")));
+        QVERIFY(plain.contains(QLatin1String("a\nb")));
+        QVERIFY(v.document()->findBlockByNumber(1).text().contains(QChar::LineSeparator));
+        QCOMPARE(v.scene().quotes.size(), 2);
+        QCOMPARE(v.scene().frameCards.size(), 1);
+        // Switching theme or font size must not re-parse.
+        const int parsesBefore = v.parseCount();
+        v.setBaseSize(18);
+        v.setDarkOverride(1);
+        v.setDarkOverride(0);
+        QCOMPARE(v.parseCount(), parsesBefore);
+        // Clipboard HTML keeps standard markup.
+        QVERIFY(!renderMarkdown(QStringLiteral("one\ntwo")).contains(QLatin1String("<br>")));
+        QVERIFY(renderMarkdown(QStringLiteral("~~gone~~")).contains(QLatin1String("<del>gone</del>")));
     }
 
     void liveRenderingLayout() {
@@ -1073,6 +1079,16 @@ private slots:
         QVERIFY(html.contains(QLatin1String("class=\"file\"")));
     }
 
+    void aboutShowsCoreVersion() {
+        SettingsDialog dlg(nullptr);
+        dlg.showAboutTab();
+        auto *core = dlg.findChild<QLabel *>(QStringLiteral("aboutCoreVersion"));
+        QVERIFY(core);
+        QVERIFY(core->text().contains(QStringLiteral(IVY_CORE_DESCRIBE)));
+        QVERIFY(QStringLiteral(IVY_CORE_DESCRIBE) != QLatin1String("unknown"));
+        QVERIFY(core->toolTip().contains(QStringLiteral(IVY_CORE_COMMIT)));
+    }
+
     void aboutCheckUpdateButton() {
         SettingsDialog dlg(nullptr);
         dlg.showAboutTab();
@@ -1262,14 +1278,14 @@ private slots:
         const QString expectedDate = QDate::currentDate().addDays(1).toString(Qt::ISODate);
         QCOMPARE(editor.markdown(), QStringLiteral("- [ ] 周报 📅 %1 09:00").arg(expectedDate));
 
-        // Styled task chips in rendered HTML.
+        // Styled task chips in the native MarkdownView.
+        MarkdownView v;
+        v.resize(700, 400);
         RenderOptions o;
-        o.forView = true;
-        const QString html = renderMarkdown(
+        v.setMarkdown(
             QStringLiteral("- [ ] standup 📅 %1 09:00 🔁 every day\n- [x] done 📅 2026-01-01 ✅ 2026-01-01").arg(expectedDate), o);
-        QVERIFY(html.contains(QLatin1String("task-due")));
-        QVERIFY(html.contains(QLatin1String("task-repeat")));
-        QVERIFY(html.contains(QLatin1String("task-done")));
+        QCOMPARE(v.scene().taskBoxes.size(), 2);
+        QVERIFY(v.scene().objectPlainText.size() >= 4); // due + repeat + done-date + done-stamp chips
     }
 
     void readModeKeepsUndoAndSupportsFind() {
@@ -1908,6 +1924,291 @@ private slots:
         QCOMPARE(pane.preview()->document()->defaultFont().pixelSize(), 14);
         // QFont stores letter spacing in 26.6 fixed point (1/64 px).
         QVERIFY(qAbs(pane.preview()->document()->defaultFont().letterSpacing() - 0.6) < 0.02);
+    }
+
+    void nativeRendererInteractionsAndCopy() {
+        MarkdownView v;
+        v.resize(776, 600);
+        RenderOptions opts;
+        opts.interactiveTasks = true;
+        opts.resourceKind = [](const QString &id) { return id.startsWith(QLatin1String("file")) ? QStringLiteral("file") : QStringLiteral("image"); };
+        v.setMarkdown(QStringLiteral(
+                          "Text with `code` and ==mark== and [doc](ivy://res/file000001).\n\n"
+                          "- [ ] buy milk 📅 2026-12-20 🔁 every week\n"
+                          "- [x] done item ✅ 2026-12-10\n"),
+                      opts);
+        v.show();
+        QCoreApplication::processEvents();
+
+        // Plain-text copy strips inline code/mark spacers and keeps chip/card text cleanly.
+        v.selectAll();
+        v.copy();
+        const QString copied = QApplication::clipboard()->text();
+        QVERIFY(!copied.contains(QChar::ObjectReplacementCharacter));
+        QVERIFY(copied.contains(QStringLiteral("Text with code and mark and 📎 doc.")));
+        QVERIFY(copied.contains(QStringLiteral("buy milk")));
+
+        // Image scaling: scales down, never up, and caps at maxHeight.
+        QCOMPARE(scaledImageSize(QSize(200, 100), 680, 420), QSize(200, 100));
+        QCOMPARE(scaledImageSize(QSize(1360, 400), 680, 420), QSize(680, 200));
+        QCOMPARE(scaledImageSize(QSize(600, 1000), 680, 400), QSize(240, 400));
+
+        // Spec §5.8: images are block-level even when mixed with text or other small images.
+        {
+            MarkdownView iv;
+            iv.resize(776, 600);
+            QImage small(100, 60, QImage::Format_RGB32);
+            small.fill(Qt::darkGreen);
+            iv.image = [small](const QString &) { return small; };
+            iv.cachedImage = iv.image;
+            iv.setMarkdown(QStringLiteral("before ![a](ivy://res/abcdefgh12) ![b](ivy://res/abcdefgh34) after"), opts);
+            QCOMPARE(iv.document()->blockCount(), 4);
+            QCOMPARE(iv.document()->findBlockByNumber(0).text(), QStringLiteral("before"));
+            QCOMPARE(iv.document()->findBlockByNumber(1).blockFormat().topMargin(), 20.0);
+            QCOMPARE(iv.document()->findBlockByNumber(2).blockFormat().topMargin(), 20.0);
+            QCOMPARE(iv.document()->findBlockByNumber(3).text(), QStringLiteral("after"));
+            QCOMPARE(iv.document()->findBlockByNumber(3).blockFormat().topMargin(), 20.0);
+        }
+
+        // Clicking an interactive checkbox flips visual state immediately and emits ivy-task:0.
+        QSignalSpy anchorSpy(&v, &QTextBrowser::anchorClicked);
+        int task0Block = -1;
+        for (auto it = v.scene().taskBoxes.constBegin(); it != v.scene().taskBoxes.constEnd(); ++it) {
+            if (it->taskIndex == 0) {
+                task0Block = it.key();
+                break;
+            }
+        }
+        QVERIFY(task0Block >= 0);
+        const auto &tb = v.scene().taskBoxes.value(task0Block);
+        const QTextBlock b = v.document()->findBlockByNumber(task0Block);
+        const QRectF br = v.document()->documentLayout()->blockBoundingRect(b);
+        const qreal rootLeft = v.document()->rootFrame()->frameFormat().leftMargin();
+        const qreal boxSize = render_tokens::specFor(v.variant()).task.box.px(render_tokens::kProse.base.size);
+        const QPoint clickPt(int(rootLeft + tb.x + boxSize / 2.0), int(br.center().y() + 2));
+        QTest::mouseClick(v.viewport(), Qt::LeftButton, Qt::NoModifier, clickPt);
+        QCOMPARE(anchorSpy.count(), 1);
+        QCOMPARE(anchorSpy.at(0).at(0).toUrl().toString(), QStringLiteral("ivy-task:0"));
+        QVERIFY(v.scene().taskBoxes.value(task0Block).checked);
+
+        // In-place theme switch updates link/quote/table colors without re-parsing,
+        // and in-place font-size switch scales headings while keeping italic styling.
+        {
+            MarkdownView tv;
+            tv.resize(776, 600);
+            tv.show();
+            tv.setDarkOverride(0);
+            tv.setMarkdown(QStringLiteral("# Title *em*\n\n[link](https://ivynote.app)\n\n> quote\n\n| A |\n|---|\n| 1 |\n"), opts);
+            QCoreApplication::processEvents();
+            const int tvParses = tv.parseCount();
+            auto linkColor = [&]() -> QColor {
+                QImage buf(tv.viewport()->size(), QImage::Format_ARGB32_Premultiplied);
+                tv.viewport()->render(&buf);
+                for (QTextBlock tb2 = tv.document()->begin(); tb2.isValid(); tb2 = tb2.next()) {
+                    for (auto it = tb2.begin(); !it.atEnd(); ++it) {
+                        if (it.fragment().charFormat().anchorHref() == QLatin1String("https://ivynote.app")) {
+                            const int pos = it.fragment().position();
+                            for (const QTextEdit::ExtraSelection &es : tv.extraSelections()) {
+                                if (es.cursor.selectionStart() <= pos && pos < es.cursor.selectionEnd())
+                                    return es.format.foreground().color();
+                            }
+                        }
+                    }
+                }
+                return {};
+            };
+            QCOMPARE(linkColor(), render_tokens::kLight.ivy.color());
+            tv.setDarkOverride(1);
+            QCoreApplication::processEvents();
+            QCOMPARE(tv.parseCount(), tvParses);
+            QCOMPARE(linkColor(), render_tokens::kDark.ivy.color());
+            tv.setBaseSize(20);
+            QCoreApplication::processEvents();
+            QCOMPARE(tv.parseCount(), tvParses);
+            QCOMPARE(tv.document()->defaultFont().pixelSize(), 20);
+            bool sawItalicHeading = false;
+            int headingPx = 0;
+            for (auto it = tv.document()->begin().begin(); !it.atEnd(); ++it) {
+                if (it.fragment().text() == QLatin1String("em")) {
+                    sawItalicHeading = it.fragment().charFormat().fontItalic();
+                    headingPx = it.fragment().charFormat().property(QTextFormat::FontPixelSize).toInt();
+                }
+            }
+            QVERIFY(sawItalicHeading);
+            QCOMPARE(headingPx, qRound(20.0 * 1.6));
+
+            // Serif headings (h1-h3) and blockquotes resolve token weights for both Latin and CJK.
+            tv.setBaseSize(16);
+            tv.setMarkdown(QStringLiteral("# 常青笔记\n\n## Second level\n\n### Third level\n\n> A quote. 中文引用\n"), opts);
+            QCoreApplication::processEvents();
+            QImage shot(tv.viewport()->size(), QImage::Format_ARGB32_Premultiplied);
+            tv.viewport()->render(&shot);
+            const QTextBlock h1Blk = tv.document()->findBlockByNumber(0);
+            const QTextBlock h2Blk = tv.document()->findBlockByNumber(1);
+            const QTextBlock h3Blk = tv.document()->findBlockByNumber(2);
+            const QTextBlock qBlk = tv.document()->findBlockByNumber(3);
+            const QFontInfo h2Info(h2Blk.begin().fragment().charFormat().font().resolve(tv.document()->defaultFont()));
+            QVERIFY2(h2Info.weight() >= QFont::DemiBold, qPrintable(QStringLiteral("h2 resolved weight=%1 family=%2 style=%3")
+                                                                        .arg(int(h2Info.weight())).arg(h2Info.family(), h2Info.styleName())));
+            const QFontInfo h3Info(h3Blk.begin().fragment().charFormat().font().resolve(tv.document()->defaultFont()));
+            QVERIFY(h3Info.weight() >= QFont::DemiBold);
+            const QFontInfo quoteInfo(qBlk.begin().fragment().charFormat().font().resolve(tv.document()->defaultFont()));
+            QCOMPARE(quoteInfo.weight(), QFont::Normal);
+            // Also verify actual shaped glyph runs carry SemiBold/Bold on CJK H1 & Latin H2, and Regular on quote.
+            auto checkGlyphRuns = [](const QTextBlock &blk, int minWeight, int maxWeight, bool requireBoldFace) {
+                const QTextLayout *tl = blk.layout();
+                QVERIFY(tl && tl->lineCount() > 0);
+                const auto runs = tl->lineAt(0).glyphRuns();
+                QVERIFY(!runs.isEmpty());
+                for (const QGlyphRun &gr : runs) {
+                    const QRawFont rf = gr.rawFont();
+                    if (!requireBoldFace && minWeight > QFont::Normal) {
+                        bool hasHeavyStyle = false;
+                        for (const QString &st : QFontDatabase::styles(rf.familyName())) {
+                            if (QFontDatabase::weight(rf.familyName(), st) >= QFont::DemiBold) {
+                                hasHeavyStyle = true;
+                                break;
+                            }
+                        }
+                        if (!hasHeavyStyle) continue;
+                    }
+                    const int w = int(rf.weight());
+                    QVERIFY2(w >= minWeight && w <= maxWeight,
+                             qPrintable(QStringLiteral("block '%1' run family=%2 style=%3 weight=%4")
+                                            .arg(blk.text(), rf.familyName(), rf.styleName()).arg(w)));
+                }
+            };
+            checkGlyphRuns(h1Blk, QFont::DemiBold, QFont::Bold, false);
+            checkGlyphRuns(h2Blk, QFont::DemiBold, QFont::Bold, true);
+            checkGlyphRuns(h3Blk, QFont::DemiBold, QFont::Bold, true);
+            checkGlyphRuns(qBlk, QFont::Normal, QFont::Normal, true);
+        }
+
+        // Scroll position is preserved across theme switch and text update.
+        QStringList many;
+        for (int i = 0; i < 120; ++i) many << QStringLiteral("Paragraph line %1 with content.").arg(i);
+        v.setMarkdown(many.join(QStringLiteral("\n\n")), opts);
+        QCoreApplication::processEvents();
+        const int midScroll = v.verticalScrollBar()->maximum() / 2;
+        QVERIFY(midScroll > 100);
+        v.verticalScrollBar()->setValue(midScroll);
+        const int parses = v.parseCount();
+        v.setDarkOverride(1);
+        QCOMPARE(v.parseCount(), parses);
+        QCOMPARE(v.verticalScrollBar()->value(), midScroll);
+        v.setBaseSize(18);
+        QCOMPARE(v.parseCount(), parses);
+        QCOMPARE(v.verticalScrollBar()->value(), midScroll);
+    }
+
+    void tenThousandLineNoteBenchmark() {
+        // Build a realistic 10,000-line note mixing headings, paragraphs, lists,
+        // tasks with due chips, blockquotes, code blocks, and tables.
+        QStringList lines;
+        lines.reserve(10500);
+        for (int sec = 0; sec < 530; ++sec) {
+            lines << QStringLiteral("## Section %1").arg(sec);
+            lines << QString();
+            lines << QStringLiteral("A paragraph in section %1 with **bold**, *italic*, `code_%1`, ==mark== and [link](https://ivynote.app/%1).").arg(sec);
+            lines << QString();
+            lines << QStringLiteral("- [ ] Task %1a 📅 2026-12-20 🔁 every week").arg(sec);
+            lines << QStringLiteral("- [x] Task %1b ✅ 2026-12-10").arg(sec);
+            lines << QStringLiteral("- Plain item %1").arg(sec);
+            lines << QString();
+            lines << QStringLiteral("> Quote line in section %1 with some extra text to wrap nicely.").arg(sec);
+            lines << QString();
+            lines << QStringLiteral("```js");
+            lines << QStringLiteral("const x_%1 = %1;").arg(sec);
+            lines << QStringLiteral("console.log(x_%1);").arg(sec);
+            lines << QStringLiteral("```");
+            lines << QString();
+            if (sec % 5 == 0) {
+                lines << QStringLiteral("| Col A | Col B | Col C |");
+                lines << QStringLiteral("|:---|:---:|---:|");
+                lines << QStringLiteral("| Row %1 | `val` | 42 |").arg(sec);
+                lines << QString();
+            } else {
+                lines << QStringLiteral("Extra filler paragraph A for section %1.").arg(sec);
+                lines << QString();
+                lines << QStringLiteral("Extra filler paragraph B for section %1.").arg(sec);
+                lines << QString();
+            }
+        }
+        const QString bigMd = lines.join(u'\n');
+        QVERIFY(bigMd.count(u'\n') >= 10000);
+
+        QElapsedTimer t;
+        t.start();
+        const ast::Doc parsed = ast::parseNote(bigMd);
+        const qint64 parseMs = t.elapsed();
+        QVERIFY(!parsed.children.isEmpty());
+
+        MarkdownView v;
+        v.resize(776, 800);
+        v.show();
+        RenderOptions opts;
+        opts.interactiveTasks = true;
+
+        t.restart();
+        v.setMarkdown(bigMd, opts);
+        QCoreApplication::processEvents();
+        const qint64 openMs = t.elapsed();
+
+        const int parsesAfterOpen = v.parseCount();
+        t.restart();
+        v.setDarkOverride(1);
+        QCoreApplication::processEvents();
+        const qint64 themeMs = t.elapsed();
+        QCOMPARE(v.parseCount(), parsesAfterOpen);
+
+        t.restart();
+        v.setBaseSize(18);
+        QCoreApplication::processEvents();
+        const qint64 fontMs = t.elapsed();
+        QCOMPARE(v.parseCount(), parsesAfterOpen);
+
+        // Warm one initial viewport paint, then measure steady-state wheel scroll (30 frames).
+        const int maxScroll = v.verticalScrollBar()->maximum();
+        QVERIFY(maxScroll > 1000);
+        QImage frameBuf(v.viewport()->size(), QImage::Format_ARGB32_Premultiplied);
+        v.viewport()->render(&frameBuf);
+
+        qint64 wheelMaxMs = 0;
+        qint64 wheelTotalMs = 0;
+        constexpr int kWheelSteps = 30;
+        for (int i = 1; i <= kWheelSteps; ++i) {
+            const int y = std::min(maxScroll, i * 240);
+            t.restart();
+            v.verticalScrollBar()->setValue(y);
+            v.viewport()->render(&frameBuf);
+            const qint64 dt = t.elapsed();
+            wheelTotalMs += dt;
+            wheelMaxMs = std::max(wheelMaxMs, dt);
+        }
+
+        // Also measure 10 full-document jumps across the entire 10k-line document.
+        qint64 jumpTotalMs = 0;
+        constexpr int kJumps = 10;
+        for (int i = 0; i < kJumps; ++i) {
+            const int y = int(qint64(maxScroll) * i / (kJumps - 1));
+            t.restart();
+            v.verticalScrollBar()->setValue(y);
+            v.viewport()->render(&frameBuf);
+            jumpTotalMs += t.elapsed();
+        }
+
+        qInfo("10,000-line benchmark (%lld lines): parse=%lld ms, open=%lld ms, theme-relayout=%lld ms, font-relayout=%lld ms, wheel-scroll-avg=%.2f ms (max=%lld ms), jump-scroll-avg=%.2f ms",
+              static_cast<long long>(bigMd.count(u'\n') + 1),
+              static_cast<long long>(parseMs),
+              static_cast<long long>(openMs),
+              static_cast<long long>(themeMs),
+              static_cast<long long>(fontMs),
+              double(wheelTotalMs) / kWheelSteps,
+              static_cast<long long>(wheelMaxMs),
+              double(jumpTotalMs) / kJumps);
+
+        QVERIFY2(parseMs < 100, qPrintable(QStringLiteral("parse took %1 ms").arg(parseMs)));
+        QVERIFY2(wheelMaxMs < 33, qPrintable(QStringLiteral("max wheel scroll frame took %1 ms").arg(wheelMaxMs)));
     }
 };
 

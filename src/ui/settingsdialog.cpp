@@ -1,6 +1,7 @@
 #include "ui/settingsdialog.h"
 
 #include "core/format.h"
+#include "core_version.h"
 #include "core/i18n.h"
 #include "storage/crypto.h"
 #include "storage/secrets.h"
@@ -789,6 +790,13 @@ QWidget *SettingsDialog::aboutTab() {
     auto *tag = mutedLabel(T("本地优先的 Markdown 笔记") + QStringLiteral(" · ") + QStringLiteral("Qt " QT_VERSION_STR " · v" IVY_VERSION), w, 12.5);
     tag->setAlignment(Qt::AlignHCenter);
     col->addWidget(tag);
+    // Which ivynote the shared rendering core (spec/render) comes from.
+    auto *core = mutedLabel(T("内核 %1").arg(QStringLiteral(IVY_CORE_DESCRIBE)), w, 11.5);
+    core->setObjectName(QStringLiteral("aboutCoreVersion"));
+    core->setAlignment(Qt::AlignHCenter);
+    core->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    core->setToolTip(QStringLiteral("ivynote " IVY_CORE_COMMIT));
+    col->addWidget(core);
     m_checkUpdate = new QPushButton(T("检查更新"), w);
     m_checkUpdate->setObjectName(QStringLiteral("aboutCheckUpdate"));
     connect(m_checkUpdate, &QPushButton::clicked, this, [this] {

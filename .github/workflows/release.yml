@@ -21,6 +21,8 @@ on:
       - "resources/**"
       - "CMakeLists.txt"
       - "Makefile"
+      - "scripts/sync-render-spec.sh"
+      - "spec/**"
   workflow_dispatch:
 
 permissions:
@@ -242,19 +244,21 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --install $env:RUNNER_TEMP\qtkeychain\build
 
+      # Same `make build` as local development; in CI its spec step only checks
+      # the committed spec/render against its VERSION stamp. GNU make
+      # recipes need a POSIX shell, so this step runs in Git Bash.
       - name: Build
+        shell: bash
         run: |
-          # Forward slashes: CMake treats backslashes in -D values as escapes.
-          $deps = $env:DEPS -replace '\\', '/'
-          $qt = $env:QT_ROOT_DIR -replace '\\', '/'
-          $vcpkg = "$deps/vcpkg/x64-windows-release"
-          $env:PKG_CONFIG_PATH = "$vcpkg/lib/pkgconfig"
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DIVY_BUILD_TESTS=OFF `
-            -DIVY_VERSION="$env:VERSION" `
-            -DCMAKE_PREFIX_PATH="$deps/keychain;$qt" `
-            -DPKG_CONFIG_EXECUTABLE="$vcpkg/tools/pkgconf/pkgconf.exe"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build
+          command -v make >/dev/null || choco install make -y --no-progress
+          deps=$(cygpath -m "$DEPS")
+          qt=$(cygpath -m "$QT_ROOT_DIR")
+          vcpkg="$deps/vcpkg/x64-windows-release"
+          export PKG_CONFIG_PATH="$vcpkg/lib/pkgconfig"
+          make build BUILD_DIR=build CMAKE_FLAGS="-DIVY_BUILD_TESTS=OFF \
+            -DIVY_VERSION=$VERSION \
+            -DCMAKE_PREFIX_PATH='$deps/keychain;$qt' \
+            -DPKG_CONFIG_EXECUTABLE=$vcpkg/tools/pkgconf/pkgconf.exe"
 
       - name: Stage
         run: |

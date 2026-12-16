@@ -557,7 +557,6 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
         ep.setColor(QPalette::WindowText, k.danger);
         m_lockError->setPalette(ep);
         refresh();
-        refreshPreview();
     };
     connect(Theme::instance(), &Theme::changed, this, restyle);
     restyle();
@@ -1272,6 +1271,7 @@ void NotePane::refreshPreview() {
     }
     opts.interactiveTasks = !m_reading && !m_editor->isReadOnly();
     m_syncing = true;
+    m_preview->setVariant(m_reading ? render_tokens::Variant::Reading : render_tokens::Variant::Prose);
     m_preview->setMarkdown(m_editor->markdown(), opts);
     m_syncing = false;
     m_scrollMap.clear();

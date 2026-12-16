@@ -1,0 +1,130 @@
+{
+	"type": "doc",
+	"version": 1,
+	"children": [
+		{
+			"type": "table",
+			"align": [
+				"left",
+				"center",
+				"right"
+			],
+			"head": [
+				[
+					{
+						"type": "text",
+						"text": "Name"
+					}
+				],
+				[
+					{
+						"type": "text",
+						"text": "Qty"
+					}
+				],
+				[
+					{
+						"type": "text",
+						"text": "Price"
+					}
+				]
+			],
+			"rows": [
+				[
+					[
+						{
+							"type": "text",
+							"text": "Apple"
+						}
+					],
+					[
+						{
+							"type": "text",
+							"text": "3"
+						}
+					],
+					[
+						{
+							"type": "text",
+							"text": "1.20"
+						}
+					]
+				],
+				[
+					[
+						{
+							"type": "strong",
+							"children": [
+								{
+									"type": "text",
+									"text": "Pear"
+								}
+							]
+						}
+					],
+					[
+						{
+							"type": "code",
+							"text": "2"
+						}
+					],
+					[
+						{
+							"type": "link",
+							"kind": "url",
+							"href": "https://a.example",
+							"children": [
+								{
+									"type": "text",
+									"text": "link"
+								}
+							]
+						}
+					]
+				],
+				[
+					[
+						{
+							"type": "text",
+							"text": "Empty"
+						}
+					],
+					[],
+					[]
+				]
+			]
+		},
+		{
+			"type": "table",
+			"align": [
+				null
+			],
+			"head": [
+				[
+					{
+						"type": "text",
+						"text": "Single"
+					}
+				]
+			],
+			"rows": [
+				[
+					[
+						{
+							"type": "text",
+							"text": "a"
+						},
+						{
+							"type": "html",
+							"text": "<br>"
+						},
+						{
+							"type": "text",
+							"text": "b"
+						}
+					]
+				]
+			]
+		}
+	]
+}

@@ -335,6 +335,8 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
         p.setColor(QPalette::Base, Theme::t().surface);
         p.setColor(QPalette::Window, Theme::t().surface);
         p.setColor(QPalette::Text, Theme::t().ink);
+        p.setColor(QPalette::Highlight, render_tokens::kProse.selection.resolve(Theme::dark()));
+        p.setColor(QPalette::HighlightedText, Theme::t().ink);
         setPalette(p);
         // The app style sheet pins the viewport's palette at polish time, so
         // the parent's palette no longer reaches it on a theme switch.
@@ -345,6 +347,9 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     QPalette p = palette();
     p.setColor(QPalette::Base, Theme::t().surface);
     p.setColor(QPalette::Window, Theme::t().surface);
+    p.setColor(QPalette::Text, Theme::t().ink);
+    p.setColor(QPalette::Highlight, render_tokens::kProse.selection.resolve(Theme::dark()));
+    p.setColor(QPalette::HighlightedText, Theme::t().ink);
     setPalette(p);
     viewport()->setPalette(p);
     setTypography(m_px, m_lineHeight, m_letterSpacing);
@@ -385,18 +390,19 @@ void MarkdownEditor::updateLineHeightCache() {
     };
     const bool live = m_hl->mode() == MarkdownHighlighter::Live;
     const int bodyPx = live ? m_px : std::max(12, m_px - 2);
-    const QFont bodyFont = live ? Theme::uiFont(bodyPx) : Theme::mono(bodyPx);
+    const QFont bodyFont = live ? Theme::proseFont(render_tokens::kProse.base.font, bodyPx) : Theme::mono(bodyPx);
     m_bodyLhPct = proportionalPercent(m_lineHeight, bodyPx, QFontMetricsF(bodyFont).height());
 
-    const int codePx = live ? std::max(12, qRound(m_px * 0.85)) : std::max(12, m_px - 2);
+    const int codePx = live ? qRound(render_tokens::kProse.codeBlock.size.px(m_px)) : std::max(12, m_px - 2);
     const QFont codeFont = Theme::mono(codePx);
-    const qreal codeEm = std::clamp(m_lineHeight - 0.15, 1.15, 2.0);
+    const qreal codeEm = live ? render_tokens::kProse.codeBlock.lineHeight : std::clamp(m_lineHeight - 0.15, 1.15, 2.0);
     m_codeLhPct = proportionalPercent(codeEm, codePx, QFontMetricsF(codeFont).height());
 
-    const qreal headEm = std::clamp(m_lineHeight * 0.8, 1.2, 1.45);
     for (int i = 0; i < 6; ++i) {
+        const auto &hs = render_tokens::kProse.heading[size_t(i)];
         const qreal headPx = m_px * MarkdownHighlighter::headingScale(i + 1);
         const QFont headFont = MarkdownHighlighter::headingFont(m_px, i + 1);
+        const qreal headEm = hs.lineHeight > 0.0 ? hs.lineHeight : m_lineHeight;
         m_headingLhPct[i] = proportionalPercent(headEm, headPx, QFontMetricsF(headFont).height());
     }
 }
@@ -622,7 +628,7 @@ void MarkdownEditor::setTypography(int px, qreal lineHeight, qreal letterSpacing
     m_lineHeight = nextLh;
     m_letterSpacing = nextLs;
     const bool live = m_hl->mode() == MarkdownHighlighter::Live;
-    QFont f = live ? Theme::uiFont(m_px) : Theme::mono(std::max(12, m_px - 2));
+    QFont f = live ? Theme::proseFont(render_tokens::kProse.base.font, m_px) : Theme::mono(std::max(12, m_px - 2));
     if (!qFuzzyIsNull(m_letterSpacing)) f.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
     document()->setDefaultFont(f);
     setFont(f);
@@ -731,7 +737,8 @@ QPixmap MarkdownEditor::roundedPixmapFor(const QString &id, const QSize &size, q
         p.setRenderHint(QPainter::Antialiasing);
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         QPainterPath clip;
-        clip.addRoundedRect(QRectF(QPointF(0, 0), QSizeF(size)), Theme::radius, Theme::radius);
+        const qreal imgR = std::min({render_tokens::kProse.image.radius.px(m_px), size.width() / 2.0, size.height() / 2.0});
+        clip.addRoundedRect(QRectF(QPointF(0, 0), QSizeF(size)), imgR, imgR);
         p.setClipPath(clip);
         const QImage scaled = img.size() == phys ? img : img.scaled(phys, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         p.drawImage(QRectF(QPointF(0, 0), QSizeF(size)), scaled);
@@ -946,10 +953,11 @@ void MarkdownEditor::paintEvent(QPaintEvent *e) {
             // The same panel the preview draws under code.
             p.setPen(Qt::NoPen);
             p.setBrush(k.codeBg);
-            p.drawRoundedRect(run, 6, 6);
+            const qreal r = std::min(render_tokens::kProse.codeBlock.radius.px(13), run.height() / 2.0);
+            p.drawRoundedRect(run, r, r);
             run = QRectF();
         };
-        const QFont codeFont = Theme::mono(std::max(11, MarkdownHighlighter::codePx(m_px)));
+        const QFont codeFont = Theme::mono(MarkdownHighlighter::codePx(m_px));
         for (QTextBlock b = first; b.isValid(); b = b.next()) {
             const QRectF r = layout->blockBoundingRect(b);
             if (r.top() > visible.bottom()) break;
@@ -957,15 +965,19 @@ void MarkdownEditor::paintEvent(QPaintEvent *e) {
             if (live && info) {
                 // Inline code sits on a pill and ==marks== on a soft
                 // highlight; drawn here so the text stays on top.
+                const qreal icR = render_tokens::kProse.inlineCode.radius.px(m_px);
+                const qreal icPy = render_tokens::kProse.inlineCode.padY.px(m_px);
+                const qreal mkR = render_tokens::kProse.mark.radius.px(m_px);
                 p.setPen(Qt::NoPen);
                 p.setBrush(k.codeInline);
                 for (const BlockInfo::Span &sp : info->codeSpans) {
                     const QFont f = sp.px == codeFont.pixelSize() ? codeFont : Theme::mono(sp.px);
-                    for (const QRectF &pill : spanRects(b, sp.start, sp.end, f, 2.5)) p.drawRoundedRect(pill.translated(off), 4, 4);
+                    for (const QRectF &pill : spanRects(b, sp.start, sp.end, f, icPy)) p.drawRoundedRect(pill.translated(off), icR, icR);
                 }
                 p.setBrush(k.mark);
                 for (const BlockInfo::Span &sp : info->markSpans)
-                    for (const QRectF &pill : spanRects(b, sp.start, sp.end, Theme::uiFont(sp.px), 1)) p.drawRoundedRect(pill.translated(off), 3, 3);
+                    for (const QRectF &pill : spanRects(b, sp.start, sp.end, Theme::proseFont(render_tokens::kProse.base.font, sp.px), 1))
+                        p.drawRoundedRect(pill.translated(off), mkR, mkR);
             }
             const bool code = info && (info->kind == BlockInfo::Code || info->kind == BlockInfo::Fence);
             if (code) {
@@ -1031,46 +1043,50 @@ void MarkdownEditor::paintRendered(QTextBlock first) {
             }
             p.setPen(Qt::NoPen);
             p.setBrush(k.quoteBar);
-            p.drawRect(QRectF(r.left() + 1, top, 3, bottom - top));
+            p.drawRect(QRectF(r.left() + 1, top, render_tokens::kProse.blockquote.bar.px(m_px), bottom - top));
         }
         if (info->active) continue;
         if (info->kind == BlockInfo::Rule) {
-            p.setPen(QPen(k.line, 1));
+            p.setPen(QPen(k.line, render_tokens::kProse.rule.height.px(m_px)));
             p.drawLine(QPointF(r.left(), r.center().y()), QPointF(r.right() - 4, r.center().y()));
         }
         for (qsizetype i = 0; i < info->bullets.size(); ++i) {
-            // Disc, circle, square by depth, as the preview marks them.
+            // Disc, circle, square by depth, colored with list.marker.
             const QRectF cr = charRect(b, info->bullets[i]);
             const QPointF c(cr.left() + 4, cr.center().y() + 1);
             const int depth = info->bulletDepth.value(i) % 3;
             if (depth == 1) {
-                p.setPen(QPen(k.muted, 1.2));
+                p.setPen(QPen(k.faint, 1.2));
                 p.setBrush(Qt::NoBrush);
                 p.drawEllipse(c, 2.6, 2.6);
             } else if (depth == 2) {
                 p.setPen(Qt::NoPen);
-                p.setBrush(k.muted);
+                p.setBrush(k.faint);
                 p.drawRect(QRectF(c.x() - 2.3, c.y() - 2.3, 4.6, 4.6));
             } else {
                 p.setPen(Qt::NoPen);
-                p.setBrush(k.muted);
+                p.setBrush(k.faint);
                 p.drawEllipse(c, 2.8, 2.8);
             }
         }
         for (qsizetype t = 0; t < info->tasks.size(); ++t) {
+            const auto &T = render_tokens::kProse.task;
             const bool done = info->tasks[t].second;
             const QRectF cr = charRect(b, info->taskBoxes.value(t, info->tasks[t].first));
-            const qreal s = std::min<qreal>(16, m_px);
+            const qreal s = T.box.px(m_px);
+            const qreal rad = T.radius.px(m_px);
+            const qreal bw = T.border.px(m_px);
             const QRectF box(cr.left() + 1, cr.center().y() - s / 2 + 1, s, s);
-            p.setPen(done ? Qt::NoPen : QPen(k.muted, 1.3));
-            p.setBrush(done ? k.ivy : Qt::transparent);
-            p.drawRoundedRect(done ? box : box.adjusted(0.65, 0.65, -0.65, -0.65), 4, 4);
+            const QRectF drawBox = box.adjusted(bw / 2.0, bw / 2.0, -bw / 2.0, -bw / 2.0);
+            p.setPen(QPen(done ? k.ivy : k.faint, bw));
+            p.setBrush(done ? k.ivy : k.surface);
+            p.drawRoundedRect(drawBox, rad, rad);
             if (done) {
                 QPainterPath tick;
-                tick.moveTo(box.left() + s * 0.26, box.top() + s * 0.52);
-                tick.lineTo(box.left() + s * 0.44, box.top() + s * 0.70);
-                tick.lineTo(box.left() + s * 0.76, box.top() + s * 0.32);
-                p.setPen(QPen(k.surface, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                tick.moveTo(box.left() + s * (3.5 / 16.0), box.top() + s * (8.5 / 16.0));
+                tick.lineTo(box.left() + s * (6.5 / 16.0), box.top() + s * (11.5 / 16.0));
+                tick.lineTo(box.left() + s * (12.5 / 16.0), box.top() + s * (4.5 / 16.0));
+                p.setPen(QPen(T.check.resolve(Theme::dark()), std::max(1.4, s * (2.2 / 16.0)), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 p.setBrush(Qt::NoBrush);
                 p.drawPath(tick);
             }
@@ -1093,7 +1109,8 @@ void MarkdownEditor::paintRendered(QTextBlock first) {
                 p.drawPixmap(area.topLeft(), pm);
             } else {
                 QPainterPath clip;
-                clip.addRoundedRect(area, Theme::radius, Theme::radius);
+                const qreal phR = std::min({render_tokens::kProse.image.radius.px(m_px), area.width() / 2.0, area.height() / 2.0});
+                clip.addRoundedRect(area, phR, phR);
                 p.setPen(QPen(k.line, 1.0));
                 p.setBrush(k.sunken);
                 p.drawPath(clip);

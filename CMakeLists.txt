@@ -39,12 +39,48 @@ endif()
 
 qt_standard_project_setup()
 
+# Generate render_tokens.h from spec/render/tokens.json at build time.
+set(IVY_RENDER_TOKENS_JSON "${CMAKE_CURRENT_SOURCE_DIR}/spec/render/tokens.json")
+set(IVY_RENDER_TOKENS_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/render_tokens.h")
+add_custom_command(
+    OUTPUT "${IVY_RENDER_TOKENS_HEADER}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DTOKENS_JSON=${IVY_RENDER_TOKENS_JSON}"
+        "-DOUT_HEADER=${IVY_RENDER_TOKENS_HEADER}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateRenderTokens.cmake"
+    DEPENDS
+        "${IVY_RENDER_TOKENS_JSON}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateRenderTokens.cmake"
+    COMMENT "Generating render_tokens.h from spec/render/tokens.json"
+)
+add_custom_target(ivy_render_tokens DEPENDS "${IVY_RENDER_TOKENS_HEADER}")
+
+# The ivynote version the render spec comes from (spec/render/VERSION), shown in
+# About. Re-read whenever the stamp changes.
+set(IVY_SPEC_STAMP "${CMAKE_CURRENT_SOURCE_DIR}/spec/render/VERSION")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${IVY_SPEC_STAMP}")
+set(IVY_CORE_DESCRIBE "unknown")
+set(IVY_CORE_COMMIT "unknown")
+if(EXISTS "${IVY_SPEC_STAMP}")
+    file(STRINGS "${IVY_SPEC_STAMP}" _ivy_stamp REGEX "^(describe|commit)=")
+    foreach(_line IN LISTS _ivy_stamp)
+        if(_line MATCHES "^describe=(.+)$")
+            set(IVY_CORE_DESCRIBE "${CMAKE_MATCH_1}")
+        elseif(_line MATCHES "^commit=(.+)$")
+            set(IVY_CORE_COMMIT "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+endif()
+configure_file(cmake/core_version.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/core_version.h" @ONLY)
+message(STATUS "Render spec from ivynote ${IVY_CORE_DESCRIBE}")
+
 # Everything except main.cpp, so the tests can link the same code.
 add_library(ivycore STATIC
     src/core/models.cpp
     src/core/hlc.cpp
     src/core/ids.cpp
     src/core/markdown.cpp
+    src/core/markdownast.cpp
     src/core/search.cpp
     src/core/tree.cpp
     src/core/i18n.cpp
@@ -69,7 +105,8 @@ add_library(ivycore STATIC
     src/vault/backup.cpp
     src/ui/render.cpp
 )
-target_include_directories(ivycore PUBLIC src)
+add_dependencies(ivycore ivy_render_tokens)
+target_include_directories(ivycore PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ivycore PUBLIC IVY_VERSION="${IVY_VERSION}")
 target_link_libraries(ivycore PUBLIC
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Sql Qt6::Concurrent
@@ -148,10 +185,21 @@ endif()
 if(IVY_BUILD_TESTS)
     enable_testing()
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    foreach(t core engine integration ui transfer notelock)
+    foreach(t core ast engine integration ui transfer notelock)
         add_executable(test_${t} tests/test_${t}.cpp)
         target_link_libraries(test_${t} PRIVATE ivyui Qt6::Test)
+        target_compile_definitions(test_${t} PRIVATE IVY_SPEC_DIR="${CMAKE_CURRENT_SOURCE_DIR}/spec/render")
         add_test(NAME ${t} COMMAND test_${t})
         set_tests_properties(${t} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;IVY_SECRETS_IN_FILE=1")
     endforeach()
+
+    # Offscreen visual snapshot renderer for spec/render/fixtures/*.md -> spec/render/qt/*.png
+    add_executable(render_snapshots tests/render_snapshots.cpp)
+    target_link_libraries(render_snapshots PRIVATE ivyui)
+    target_compile_definitions(render_snapshots PRIVATE IVY_SPEC_DIR="${CMAKE_CURRENT_SOURCE_DIR}/spec/render")
+    add_custom_target(snapshots
+        COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen $<TARGET_FILE:render_snapshots>
+        DEPENDS render_snapshots
+        COMMENT "Rendering spec fixtures to spec/render/qt/*.png"
+    )
 endif()

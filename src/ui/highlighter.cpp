@@ -100,7 +100,7 @@ QTextDocument *MarkdownHighlighter::tableCellDocument(const QString &cell, int p
     auto *doc = new QTextDocument;
     doc->setDocumentMargin(0);
     doc->setUndoRedoEnabled(false);
-    QFont f = Theme::uiFont(px, header ? QFont::DemiBold : QFont::Normal);
+    QFont f = Theme::proseFont(render_tokens::kProse.base.font, px, header ? render_tokens::kProse.table.headWeight : QFont::Normal);
     if (!qFuzzyIsNull(letterSpacing)) f.setLetterSpacing(QFont::AbsoluteSpacing, letterSpacing);
     doc->setDefaultFont(f);
     doc->setDefaultStyleSheet(QStringLiteral("body{color:%1;} p{margin:0px;} a{color:%2;text-decoration:none;} s{color:%3;}"
@@ -127,19 +127,28 @@ QFont MarkdownHighlighter::withSpacing(QFont f) const {
 }
 
 qreal MarkdownHighlighter::headingScale(int level) {
-    static constexpr qreal kScale[6] = {1.75, 1.42, 1.2, 1.06, 1.0, 0.94};
-    return kScale[std::clamp(level, 1, 6) - 1];
+    const auto &hs = render_tokens::kProse.heading[size_t(std::clamp(level, 1, 6) - 1)];
+    return hs.size.set ? hs.size.px(1.0) : 1.0;
 }
 
 QFont MarkdownHighlighter::headingFont(qreal bodyPx, int level) {
-    // Headings share the body's family: one voice, sized and weighted.
-    return Theme::uiFont(bodyPx * headingScale(level), QFont::Bold);
+    const auto &hs = render_tokens::kProse.heading[size_t(std::clamp(level, 1, 6) - 1)];
+    const auto role = hs.font == render_tokens::FontRole::Inherit ? render_tokens::kProse.base.font : hs.font;
+    return Theme::proseFont(role, bodyPx * headingScale(level), hs.weight ? hs.weight : QFont::DemiBold);
+}
+
+int MarkdownHighlighter::tablePx(int bodyPx) {
+    return std::max(11, qRound(render_tokens::kProse.table.size.px(bodyPx)));
+}
+
+int MarkdownHighlighter::codePx(int bodyPx) {
+    return std::max(11, qRound(render_tokens::kProse.inlineCode.size.px(bodyPx)));
 }
 
 void MarkdownHighlighter::rebuildFonts() {
-    m_monoLiveFont = withSpacing(Theme::mono(codePx(m_px)));
+    m_monoLiveFont = withSpacing(Theme::mono(render_tokens::kProse.codeBlock.size.px(m_px)));
     m_monoSourceFont = withSpacing(Theme::mono(std::max(12, m_px - 2)));
-    m_inlineCodeFont = withSpacing(Theme::mono(std::max(11, codePx(m_px))));
+    m_inlineCodeFont = withSpacing(Theme::mono(codePx(m_px)));
     for (int i = 0; i < 6; ++i) {
         QFont f = m_mode == Live ? headingFont(m_px, i + 1) : Theme::mono(std::max(12, m_px - 2));
         if (m_mode != Live) f.setBold(true);
@@ -454,7 +463,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         if (info->kind != BlockInfo::Image) info->kind = BlockInfo::Heading;
         info->level = int(m.capturedLength(1));
         base = fontFormat(m_headingFonts[info->level - 1]);
-        base.setForeground(info->level >= 6 ? k.ink2 : k.ink);
+        base.setForeground(k.ink);
         setFormat(0, int(text.size()), base);
         from = int(m.capturedEnd());
         if (live && !active) {
@@ -487,7 +496,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     if (auto m = re(R"(^(\s{0,3}>\s?))").match(text); m.hasMatch()) {
         info->kind = BlockInfo::Quote;
         if (live) {
-            base = QTextCharFormat();
+            base = fontFormat(withSpacing(Theme::proseFont(render_tokens::kProse.blockquote.font, m_px)));
             base.setForeground(k.ink2);
             setFormat(0, int(text.size()), base);
         }
@@ -590,7 +599,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
             }
         } else {
             QTextCharFormat num = base;
-            num.setForeground(k.muted);
+            num.setForeground(k.faint);
             setFormat(markStart, markEnd - markStart, fit(num, 22));
         }
         for (int i = from; i < markEnd; ++i) info->hang += advance(format(i), text.mid(i, 1));
@@ -860,6 +869,9 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
         const auto parsed = tasks::parseTaskLine(text);
         const bool taskDone = parsed && parsed->done;
         const QDate today = QDate::currentDate();
+        const auto &D = render_tokens::kProse.due;
+        const render_tokens::Palette &pal = Theme::dark() ? render_tokens::kDark : render_tokens::kLight;
+        const int duePx = std::max(11, qRound(D.size.px(m_px)));
         for (auto it = re(R"(📅️?\s*(\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}:\d{2}))?)").globalMatch(text, from); it.hasNext();) {
             const auto m = it.next();
             const int s = int(m.capturedStart()), e = int(m.capturedEnd());
@@ -867,22 +879,20 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
             taken.append({s, e});
             info->taskMarkers.append({s, e, TaskMarkerSpan::Due});
             const QDate d = QDate::fromString(m.captured(1), Qt::ISODate);
-            QColor fg = k.muted;
-            QColor bg = Theme::alpha(k.line, 0.55);
-            if (!taskDone && d.isValid()) {
-                if (d < today) {
-                    fg = k.danger;
-                    bg = Theme::alpha(k.danger, 0.12);
-                } else if (d == today) {
-                    fg = k.ivy;
-                    bg = Theme::alpha(k.ivy, 0.14);
-                }
+            render_tokens::DueStyle ds = D.normal;
+            if (taskDone) {
+                ds = D.done;
+            } else if (d.isValid()) {
+                if (d < today) ds = D.over;
+                else if (d == today) ds = D.today;
             }
+            const QColor fg = ds.color.resolve(pal);
+            const QColor bg = ds.background.resolve(pal);
             merge(s, e - s, [&](QTextCharFormat &f) {
                 f.setForeground(fg);
-                f.setBackground(bg);
+                if (bg.alpha() > 0) f.setBackground(bg);
                 f.setFontStrikeOut(false);
-                if (live) f.setProperty(QTextFormat::FontPixelSize, std::max(12, m_px - 2));
+                if (live) f.setProperty(QTextFormat::FontPixelSize, duePx);
             });
         }
         for (auto it = re(R"(🔁️?\s*([^📅✅⏳🛫➕⏫🔼🔽🔺⏬\n]+?)(?=\s*(?:📅|✅|⏳|🛫|➕|⏫|🔼|🔽|🔺|⏬|$)))").globalMatch(text, from); it.hasNext();) {
@@ -891,11 +901,13 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
             if (!free(s, e)) continue;
             taken.append({s, e});
             info->taskMarkers.append({s, e, TaskMarkerSpan::Repeat});
+            const QColor fg = D.repeat.color.resolve(pal);
+            const QColor bg = D.repeat.background.resolve(pal);
             merge(s, e - s, [&](QTextCharFormat &f) {
-                f.setForeground(taskDone ? k.muted : k.ivy);
-                f.setBackground(Theme::alpha(taskDone ? k.line : k.ivy, 0.10));
+                f.setForeground(fg);
+                if (bg.alpha() > 0) f.setBackground(bg);
                 f.setFontStrikeOut(false);
-                if (live) f.setProperty(QTextFormat::FontPixelSize, std::max(12, m_px - 2));
+                if (live) f.setProperty(QTextFormat::FontPixelSize, duePx);
             });
         }
         for (auto it = re(R"(✅️?\s*(\d{4}-\d{2}-\d{2}))").globalMatch(text, from); it.hasNext();) {
@@ -905,9 +917,9 @@ void MarkdownHighlighter::inlineSpans(const QString &text, int from, BlockInfo *
             taken.append({s, e});
             info->taskMarkers.append({s, e, TaskMarkerSpan::Done});
             merge(s, e - s, [&](QTextCharFormat &f) {
-                f.setForeground(k.faint);
+                f.setForeground(D.done.color.resolve(pal));
                 f.setFontStrikeOut(false);
-                if (live) f.setProperty(QTextFormat::FontPixelSize, std::max(12, m_px - 2));
+                if (live) f.setProperty(QTextFormat::FontPixelSize, duePx);
             });
         }
     }
