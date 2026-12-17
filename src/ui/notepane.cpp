@@ -34,6 +34,7 @@
 #include <QDesktopServices>
 #include <QFile>
 #include <QFileDialog>
+#include <QFocusEvent>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -231,6 +232,7 @@ NotePane::NotePane(QWidget *parent) : QWidget(parent) {
     m_title->setMaxLength(300);
     m_title->setAttribute(Qt::WA_MacShowFocusRect, false);
     passAppShortcuts(m_title);
+    m_title->installEventFilter(this); // back to the start when focus leaves
     headCol->addWidget(m_title);
     auto *metaRow = new QWidget(head);
     auto *metaLayout = new QHBoxLayout(metaRow);
@@ -651,6 +653,7 @@ void NotePane::setNote(const QString &id) {
     const bool has = n != nullptr;
     for (QWidget *w : findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) w->setEnabled(has);
     m_title->setText(n ? n->title : QString());
+    m_title->setCursorPosition(0); // setText leaves the cursor, and the view, at the end
     loadBody(n ? n->body : QString());
     m_editor->setReadOnly(!n || n->trashed() || m_locked);
     m_backlinks->hide();
@@ -955,7 +958,10 @@ void NotePane::refresh() {
         m_conflictBanner->hide();
     }
     // Keep the title in step with other devices unless it is being typed.
-    if (!m_titleDirty && !m_title->hasFocus() && m_title->text() != n->title) m_title->setText(n->title);
+    if (!m_titleDirty && !m_title->hasFocus() && m_title->text() != n->title) {
+        m_title->setText(n->title);
+        m_title->setCursorPosition(0);
+    }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const bool protectedNote = notelock::isEncrypted(n->body);
     m_shareButton->setVisible(m_session && m_session->isRemote() && !protectedNote); // protected notes cannot be shared
@@ -1327,7 +1333,13 @@ void NotePane::alignHead() {
 }
 
 bool NotePane::eventFilter(QObject *watched, QEvent *event) {
-    if (watched == m_headHost) {
+    if (watched == m_title && event->type() == QEvent::FocusOut) {
+        // A title longer than the field shows its start once editing ends,
+        // not the tail where the cursor was. Kept for a context menu or a
+        // window switch, which come back to the same spot.
+        const auto reason = static_cast<QFocusEvent *>(event)->reason();
+        if (reason != Qt::PopupFocusReason && reason != Qt::ActiveWindowFocusReason) m_title->setCursorPosition(0);
+    } else if (watched == m_headHost) {
         if (event->type() == QEvent::LayoutRequest) QTimer::singleShot(0, this, &NotePane::alignHead);
         // The head lies on the text: the wheel over it scrolls the text.
         if (event->type() == QEvent::Wheel && !m_locked) {

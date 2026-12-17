@@ -1323,6 +1323,44 @@ private slots:
         QCOMPARE(pane.editor()->markdown(), QStringLiteral("alpha Beta"));
     }
 
+    void longTitleShowsItsStart() {
+        QTemporaryDir dir;
+        vaults::setDataRoot(dir.path());
+        VaultInfo info;
+        info.name = QStringLiteral("TitleTest");
+        info.kind = VaultInfo::Local;
+        QString msg;
+        QVERIFY(vaults::create(info, &msg));
+        Session::OpenError err = Session::OpenError::None;
+        std::unique_ptr<Session> session(Session::open(info, {}, &err, &msg));
+        QVERIFY(session != nullptr);
+        const QString longTitle = QStringLiteral("开头 ") + QString(200, u'长') + QStringLiteral(" 结尾");
+        const Note n = session->engine()->createNote({.title = longTitle, .body = QStringLiteral("body")});
+
+        NotePane pane;
+        pane.resize(700, 500);
+        pane.setSession(session.get());
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+        pane.setNote(n.id);
+        auto *title = pane.findChild<QLineEdit *>(QStringLiteral("noteTitle"));
+        QVERIFY(title);
+        QCOMPARE(title->text(), longTitle);
+        // Opened: the start is in view, the tail is cut off.
+        QCOMPARE(title->cursorPosition(), 0);
+        QVERIFY(title->inputMethodQuery(Qt::ImCursorRectangle).toRect().left() < title->width() / 2);
+
+        // After editing at the end, leaving the field goes back to the start.
+        pane.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&pane));
+        title->setFocus();
+        QTRY_VERIFY(title->hasFocus());
+        title->end(false);
+        QCOMPARE(title->cursorPosition(), int(longTitle.size()));
+        pane.editor()->setFocus();
+        QTRY_COMPARE(title->cursorPosition(), 0);
+    }
+
     void diffDialogCompareAndAppend() {
         QTemporaryDir dir;
         vaults::setDataRoot(dir.path());
