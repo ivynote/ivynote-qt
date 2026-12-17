@@ -1,5 +1,5 @@
 # Ivynote render spec stamp, written by scripts/sync-render-spec.sh; do not edit.
 # describe/commit: the ivynote commit the spec comes from; content: hash of the files.
-describe=v0.3.0-2-gbcd626e
+describe=v0.3.1
 commit=bcd626ee752f1cfd6d45284bf0cf1de91f8f351f
 content=b6ef7f6e10880addec528fb51aa9363f77b11223
