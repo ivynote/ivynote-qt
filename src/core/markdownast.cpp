@@ -1062,6 +1062,9 @@ Frontmatter parseFrontmatter(const QString &src) {
     return fm;
 }
 
+// The md4c dialect of parseNote; taskLines must parse the same way.
+constexpr unsigned kParseFlags = MD_FLAG_PERMISSIVEAUTOLINKS | MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS | MD_FLAG_WIKILINKS;
+
 Doc parseNote(const QString &src) {
     if (notelock::isEncrypted(src)) {
         Doc d;
@@ -1083,7 +1086,7 @@ Doc parseNote(const QString &src) {
     builder.doc.properties = fm.properties;
 
     MD_PARSER parser{};
-    parser.flags = MD_FLAG_PERMISSIVEAUTOLINKS | MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS | MD_FLAG_WIKILINKS;
+    parser.flags = kParseFlags;
     parser.enter_block = [](MD_BLOCKTYPE t, void *d, void *u) { return static_cast<Builder *>(u)->enterBlock(t, d); };
     parser.leave_block = [](MD_BLOCKTYPE t, void *d, void *u) { return static_cast<Builder *>(u)->leaveBlock(t, d); };
     parser.enter_span = [](MD_SPANTYPE t, void *d, void *u) { return static_cast<Builder *>(u)->enterSpan(t, d); };
@@ -1092,6 +1095,57 @@ Doc parseNote(const QString &src) {
 
     md_parse(utf8.constData(), MD_SIZE(utf8.size()), &parser, &builder);
     return std::move(builder.doc);
+}
+
+QList<int> taskLines(const QString &src) {
+    if (notelock::isEncrypted(src)) return {};
+    // Parse exactly what parseNote parses, then map lines back to the note.
+    QString text = src;
+    text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+    text.replace(u'\r', u'\n');
+    const Frontmatter fm = parseFrontmatter(text);
+    const int fmLines = fm.found ? int(text.left(fm.bodyOffset).count(u'\n')) : 0;
+    const QString body = fm.found ? text.mid(fm.bodyOffset) : text;
+    const QString parsed = md::separateTables(body);
+
+    // separateTables only inserts empty lines (before a table that follows a
+    // paragraph), so a greedy walk maps each parsed line to its body line.
+    const QStringList from = body.split(u'\n'), to = parsed.split(u'\n');
+    QList<int> lineOf;
+    lineOf.reserve(to.size());
+    for (qsizetype j = 0, i = 0; j < to.size(); ++j) {
+        if (i < from.size() && (!to[j].isEmpty() || from[i].isEmpty())) lineOf << int(i++);
+        else lineOf << int(std::min(i, from.size() - 1));
+    }
+
+    struct Found { QList<qsizetype> offsets; } found;
+    MD_PARSER parser{};
+    parser.flags = kParseFlags;
+    parser.enter_block = [](MD_BLOCKTYPE type, void *detail, void *data) -> int {
+        if (type == MD_BLOCK_LI) {
+            const auto &li = *static_cast<MD_BLOCK_LI_DETAIL *>(detail);
+            if (li.is_task) static_cast<Found *>(data)->offsets << qsizetype(li.task_mark_offset);
+        }
+        return 0;
+    };
+    parser.leave_block = [](MD_BLOCKTYPE, void *, void *) { return 0; };
+    parser.enter_span = [](MD_SPANTYPE, void *, void *) { return 0; };
+    parser.leave_span = [](MD_SPANTYPE, void *, void *) { return 0; };
+    parser.text = [](MD_TEXTTYPE, const MD_CHAR *, MD_SIZE, void *) { return 0; };
+    const QByteArray utf8 = parsed.toUtf8();
+    md_parse(utf8.constData(), MD_SIZE(utf8.size()), &parser, &found);
+
+    QList<int> out;
+    out.reserve(found.offsets.size());
+    qsizetype at = 0;
+    int line = 0;
+    for (const qsizetype offset : found.offsets) {
+        // Offsets come in source order (parents before their children).
+        for (; at < offset && at < utf8.size(); ++at)
+            if (utf8[at] == '\n') ++line;
+        out << fmLines + lineOf.value(line, line);
+    }
+    return out;
 }
 
 QJsonObject toJson(const Doc &doc) {

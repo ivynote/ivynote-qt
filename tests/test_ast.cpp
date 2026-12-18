@@ -1,4 +1,5 @@
 // Conformance tests for the shared Markdown AST v1 (spec/render/fixtures/).
+#include "core/markdown.h"
 #include "core/markdownast.h"
 #include "render_tokens.h"
 
@@ -8,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QMap>
 #include <QtTest>
 
 namespace {
@@ -97,6 +99,26 @@ QString firstJsonDiff(const QJsonValue &actual, const QJsonValue &expected, cons
     return {};
 }
 
+// Each task's checked state, in taskIndex order.
+void collectChecks(const QList<ast::Block> &blocks, QMap<int, bool> &out) {
+    for (const ast::Block &b : blocks) {
+        if (b.type == ast::Block::Type::List) {
+            for (const ast::Item &it : b.items) {
+                if (it.isTask) out.insert(it.taskIndex, it.checked);
+                collectChecks(it.children, out);
+            }
+        } else if (b.type == ast::Block::Type::Blockquote) {
+            collectChecks(b.children, out);
+        }
+    }
+}
+
+QList<bool> checks(const QString &src) {
+    QMap<int, bool> out;
+    collectChecks(ast::parseNote(src).children, out);
+    return out.values();
+}
+
 } // namespace
 
 class AstTest : public QObject {
@@ -126,6 +148,52 @@ private slots:
             const QString diff = firstJsonDiff(actual, expectedDoc.object());
             QVERIFY2(diff.isEmpty(), qPrintable(QStringLiteral("%1: %2").arg(file, diff)));
         }
+    }
+
+    // Spec §3: toggling task i and parsing again flips task i and no other.
+    void toggleTaskFlipsOnlyThatTaskInEveryFixture() {
+        const QDir dir(QStringLiteral(IVY_SPEC_DIR "/fixtures"));
+        const QStringList mdFiles = dir.entryList({QStringLiteral("*.md")}, QDir::Files, QDir::Name);
+        QVERIFY(mdFiles.contains(QStringLiteral("09-task-index.md")));
+        for (const QString &file : mdFiles) {
+            QFile mdFile(dir.filePath(file));
+            QVERIFY2(mdFile.open(QIODevice::ReadOnly), qPrintable(file));
+            const QString src = QString::fromUtf8(mdFile.readAll());
+            const QList<bool> before = checks(src);
+            QCOMPARE(ast::taskLines(src).size(), before.size());
+            for (int i = 0; i < before.size(); ++i) {
+                const QString toggled = md::toggleTask(src, i);
+                // Checking a repeating task adds its next occurrence, open, above it.
+                const bool repeated = toggled.count(u'\n') > src.count(u'\n');
+                QList<bool> want = before.mid(0, i);
+                if (repeated) want << false << true;
+                else want << !before[i];
+                want += before.mid(i + 1);
+                QVERIFY2(checks(toggled) == want, qPrintable(QStringLiteral("%1: toggling task %2").arg(file).arg(i)));
+            }
+        }
+    }
+
+    void taskLinesFollowTheAst() {
+        QFile f(QStringLiteral(IVY_SPEC_DIR "/fixtures/09-task-index.md"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString src = QString::fromUtf8(f.readAll());
+        const QStringList lines = src.split(u'\n');
+        QStringList got;
+        for (const int n : ast::taskLines(src)) got << lines.value(n);
+        QCOMPARE(got, (QStringList{
+            QStringLiteral("- [ ] first"),
+            QStringLiteral("  - [x] child of first"),
+            QStringLiteral("> - [ ] in a quote"),
+            QStringLiteral("> - [x] also in the quote"),
+            QStringLiteral("1. [ ] ordered"),
+            QStringLiteral("   > - [ ] in a quote inside an item"),
+            QStringLiteral("- [ ] last"),
+        }));
+        QCOMPARE(ast::taskLines(QStringLiteral("---\nt: 1\n---\n- [ ] a\r\n- [x] b")), (QList<int>{3, 4}));
+        // A table after a paragraph gets a blank line inserted before parsing.
+        QCOMPARE(ast::taskLines(QStringLiteral("text\n| a |\n|---|\n| b |\n\n- [ ] t")), (QList<int>{5}));
+        QCOMPARE(md::toggleTask(QStringLiteral("- [ ] a"), 1), QStringLiteral("- [ ] a"));
     }
 
     void generatedTokensSanity() {
