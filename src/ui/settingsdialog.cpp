@@ -36,6 +36,7 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSystemTrayIcon>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTabWidget>
@@ -66,6 +67,7 @@ QString Prefs::defaultNoteTitle() const { return QSettings().value(QStringLitera
 bool Prefs::attachmentCacheLocalFirst() const { return QSettings().value(QStringLiteral("cache/attachmentLocalFirst"), true).toBool(); }
 qint64 Prefs::attachmentCacheMaxBytes() const { return std::max<qint64>(0, QSettings().value(QStringLiteral("cache/attachmentMaxBytes"), VaultFiles::kDefaultMaxCacheBytes).toLongLong()); }
 bool Prefs::anonymousStats() const { return QSettings().value(QStringLiteral("stats/anonymous"), true).toBool(); }
+bool Prefs::closeToTray() const { return QSettings().value(QStringLiteral("window/closeToTray"), true).toBool(); }
 
 void Prefs::setTheme(int v) { QSettings().setValue(QStringLiteral("ui/theme"), v); emit changed(); }
 void Prefs::setLang(int v) { QSettings().setValue(QStringLiteral("ui/lang"), v); emit changed(); }
@@ -102,6 +104,7 @@ void Prefs::setDefaultNoteTitle(const QString &v) { QSettings().setValue(QString
 void Prefs::setAttachmentCacheLocalFirst(bool v) { QSettings().setValue(QStringLiteral("cache/attachmentLocalFirst"), v); emit changed(); }
 void Prefs::setAttachmentCacheMaxBytes(qint64 v) { QSettings().setValue(QStringLiteral("cache/attachmentMaxBytes"), std::max<qint64>(0, v)); emit changed(); }
 void Prefs::setAnonymousStats(bool v) { QSettings().setValue(QStringLiteral("stats/anonymous"), v); emit changed(); }
+void Prefs::setCloseToTray(bool v) { QSettings().setValue(QStringLiteral("window/closeToTray"), v); emit changed(); }
 
 namespace {
 
@@ -236,6 +239,38 @@ QWidget *SettingsDialog::generalTab() {
     motion->setChecked(p->reduceMotion());
     connect(motion, &QCheckBox::toggled, p, &Prefs::setReduceMotion);
     form->addRow(QString(), motion);
+
+    auto *closeBox = new QComboBox(w);
+    closeBox->setObjectName(QStringLiteral("closeActionBox"));
+#ifdef Q_OS_MACOS
+    closeBox->addItems({T("隐藏到菜单栏，后台继续运行"), T("直接退出")});
+#else
+    closeBox->addItems({T("最小化到系统托盘，后台继续运行"), T("直接退出")});
+#endif
+    closeBox->setCurrentIndex(p->closeToTray() ? 0 : 1);
+    auto *closeNote = note(QString(), w);
+    closeNote->setObjectName(QStringLiteral("closeActionNote"));
+    const auto refreshCloseNote = [closeNote, closeBox] {
+        const bool toTray = closeBox->currentIndex() == 0;
+        if (toTray && !QSystemTrayIcon::isSystemTrayAvailable()) {
+            closeNote->setText(T("当前桌面没有系统托盘，关闭窗口时将直接退出。"));
+        } else if (toTray) {
+#ifdef Q_OS_MACOS
+            closeNote->setText(T("点击菜单栏图标或程序坞图标可重新打开窗口；从菜单栏图标或「退出」菜单彻底退出。"));
+#else
+            closeNote->setText(T("点击托盘图标可重新打开窗口；右键托盘图标或用「文件 → 退出」彻底退出。"));
+#endif
+        } else {
+            closeNote->setText(T("关闭窗口即退出常青笔记，退出前会保存并尽量完成同步。"));
+        }
+    };
+    refreshCloseNote();
+    connect(closeBox, &QComboBox::currentIndexChanged, this, [p, refreshCloseNote](int i) {
+        p->setCloseToTray(i == 0);
+        refreshCloseNote();
+    });
+    form->addRow(T("关闭窗口时"), closeBox);
+    form->addRow(QString(), closeNote);
     outer->addLayout(form);
 
     // Local-only editor & reader typography settings (not synced to server).

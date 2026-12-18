@@ -59,6 +59,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QSystemTrayIcon>
 #include <QVBoxLayout>
 
 namespace {
@@ -247,6 +248,23 @@ MainWindow::MainWindow() {
         }
     });
     connect(Prefs::instance(), &Prefs::changed, this, &MainWindow::applyPrefs);
+    // A quit that does not come from our own Quit action (Dock menu, Cmd+Q
+    // through the system, logout/shutdown, QApplication::quit()) closes every
+    // window first; mark it so closeEvent quits instead of hiding to the tray.
+    qApp->installEventFilter(this);
+    connect(qApp, &QGuiApplication::commitDataRequest, this, [this](QSessionManager &) { m_quitting = true; });
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        m_quitting = true;
+        shutdown();
+        if (m_tray) m_tray->hide();
+    });
+#ifdef Q_OS_MACOS
+    // Clicking the Dock icon re-activates the app (Qt forces the state change
+    // even when it is already active): bring the hidden window back.
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
+        if (s == Qt::ApplicationActive && m_hiddenToTray && !m_quitting && !m_shutDown) showAndRaise();
+    });
+#endif
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
         if (!m_session) return;
         if (s == Qt::ApplicationActive) m_session->wake();
@@ -500,6 +518,7 @@ void MainWindow::applyPrefs() {
         m_appliedOpenMode = p->editorMode();
         applyOpenMode(m_appliedOpenMode);
     }
+    updateTray();
 }
 
 // --- menus ---
@@ -539,7 +558,7 @@ void MainWindow::buildMenus() {
     QAction *settingsAction = file->addAction(T("设置…"), QKeySequence(QStringLiteral("Ctrl+,")), this, [this] { showSettings(); });
     settingsAction->setMenuRole(QAction::PreferencesRole);
     file->addSeparator();
-    QAction *quitAction = file->addAction(T("退出"), QKeySequence::Quit, this, &QWidget::close);
+    QAction *quitAction = file->addAction(T("退出"), QKeySequence::Quit, this, &MainWindow::quitApp);
     quitAction->setMenuRole(QAction::QuitRole);
 
     QMenu *edit = bar->addMenu(menuTitle("编辑(&E)"));
@@ -1365,10 +1384,111 @@ void MainWindow::removeVault() {
 
 // --- window ---
 
-void MainWindow::closeEvent(QCloseEvent *e) {
+bool MainWindow::closeHidesToTray() const {
+    return !m_quitting && Prefs::instance()->closeToTray() && m_tray && m_tray->isVisible()
+           && QSystemTrayIcon::isSystemTrayAvailable();
+}
+
+void MainWindow::updateTray() {
+    const bool want = Prefs::instance()->closeToTray();
+    if (!want) {
+        if (m_tray) m_tray->hide();
+        return;
+    }
+    if (!m_tray) {
+        m_tray = new QSystemTrayIcon(this);
+        m_trayMenu = new QMenu(this);
+        m_tray->setContextMenu(m_trayMenu);
+        connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+#ifdef Q_OS_MACOS
+            // macOS opens the context menu on click; nothing else to do.
+            Q_UNUSED(reason);
+#else
+            if (reason != QSystemTrayIcon::Trigger && reason != QSystemTrayIcon::DoubleClick) return;
+            if (reason == QSystemTrayIcon::Trigger && isVisible() && !isMinimized() && isActiveWindow()) {
+                // A click on the icon of the focused window tucks it away again.
+                hideToTray();
+                return;
+            }
+            showAndRaise();
+#endif
+        });
+        connect(m_tray, &QSystemTrayIcon::messageClicked, this, &MainWindow::showAndRaise);
+    }
+    // Rebuilt every time so a language change reaches the menu.
+    m_trayMenu->clear();
+    m_trayMenu->addAction(T("打开常青笔记"), this, &MainWindow::showAndRaise);
+    m_trayMenu->addAction(T("新建笔记"), this, [this] {
+        showAndRaise();
+        newNote(QString());
+    });
+    m_trayMenu->addSeparator();
+    m_trayMenu->addAction(T("退出"), this, &MainWindow::quitApp);
+    m_tray->setIcon(icons::appIcon());
+    m_tray->setToolTip(T("常青笔记"));
+    if (!m_tray->isVisible()) m_tray->show();
+}
+
+void MainWindow::showAndRaise() {
+    if (m_shutDown) return;
+    // A quit that never happened (logout cancelled, a dialog refused to
+    // close): closing behaves normally again.
+    m_quitting = false;
+    const bool wasHidden = m_hiddenToTray || !isVisible();
+    m_hiddenToTray = false;
+    Qt::WindowStates st = windowState();
+    if (st & Qt::WindowMinimized) setWindowState((st & ~Qt::WindowMinimized) | Qt::WindowActive);
+    show();
+    raise();
+    activateWindow();
+    if (wasHidden && m_session) m_session->wake();
+}
+
+void MainWindow::hideToTray() {
     QSettings s;
     s.setValue(QStringLiteral("window/geometry"), saveGeometry());
     if (!m_shelfCollapsed) s.setValue(QStringLiteral("window/shelf"), m_side->width());
+    if (m_session) {
+        // Everything typed is on disk; sync carries on in the background.
+        m_pane->flush();
+        m_session->engine()->persistNow();
+    }
+    m_hiddenToTray = true;
+    hide();
+#ifndef Q_OS_MACOS
+    // Tell once where the window went.
+    if (!s.value(QStringLiteral("window/trayHintShown"), false).toBool() && m_tray && QSystemTrayIcon::supportsMessages()) {
+        s.setValue(QStringLiteral("window/trayHintShown"), true);
+        m_tray->showMessage(T("常青笔记仍在运行"),
+                            T("窗口已最小化到系统托盘，点击托盘图标即可重新打开。可在设置中改为关闭即退出。"),
+                            icons::appIcon(), 6000);
+    }
+#endif
+}
+
+void MainWindow::quitApp() {
+    if (m_quitting && m_shutDown) return;
+    m_quitting = true;
+    // Sends QEvent::Quit: every window is closed (closeEvent below runs
+    // shutdown()), then the event loop ends. Outside an event loop (tests)
+    // quit() does nothing, so close directly.
+    if (QCoreApplication::instance()) QCoreApplication::quit();
+    if (!m_shutDown) close();
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *e) {
+    if (watched == qApp && e->type() == QEvent::Quit) m_quitting = true;
+    return QMainWindow::eventFilter(watched, e);
+}
+
+void MainWindow::shutdown() {
+    if (m_shutDown) return;
+    m_shutDown = true;
+    QSettings s;
+    if (!m_hiddenToTray) {
+        s.setValue(QStringLiteral("window/geometry"), saveGeometry());
+        if (!m_shelfCollapsed) s.setValue(QStringLiteral("window/shelf"), m_side->width());
+    }
     if (m_session) {
         m_pane->flush();
         m_session->engine()->persistNow();
@@ -1382,7 +1502,22 @@ void MainWindow::closeEvent(QCloseEvent *e) {
         }
     }
     closeVault();
+}
+
+void MainWindow::closeEvent(QCloseEvent *e) {
+    if (closeHidesToTray()) {
+        e->ignore();
+        hideToTray();
+        return;
+    }
+    const bool fromQuit = m_quitting;
+    m_quitting = true;
+    shutdown();
+    if (m_tray) m_tray->hide();
     e->accept();
+    // The app does not quit when its last window closes (it may live in the
+    // tray), so a plain close of the window quits explicitly.
+    if (!fromQuit) QTimer::singleShot(0, qApp, &QCoreApplication::quit);
 }
 
 void MainWindow::changeEvent(QEvent *e) {

@@ -49,6 +49,7 @@
 #include <QGlyphRun>
 #include <QClipboard>
 #include <QComboBox>
+#include <QSystemTrayIcon>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
@@ -1834,6 +1835,68 @@ private slots:
 
         pane.setSession(nullptr);
         session->close();
+    }
+
+    void closeToTraySettingAndFallback() {
+        QSettings settings;
+        const QVariant prev = settings.value(QStringLiteral("window/closeToTray"));
+        const auto restore = qScopeGuard([&] {
+            if (prev.isValid()) settings.setValue(QStringLiteral("window/closeToTray"), prev);
+            else settings.remove(QStringLiteral("window/closeToTray"));
+        });
+        // Default: close keeps the app in the tray.
+        settings.remove(QStringLiteral("window/closeToTray"));
+        QVERIFY(Prefs::instance()->closeToTray());
+
+        {
+            SettingsDialog dlg(nullptr);
+            auto *box = dlg.findChild<QComboBox *>(QStringLiteral("closeActionBox"));
+            QVERIFY(box);
+            QCOMPARE(box->count(), 2);
+            QCOMPARE(box->currentIndex(), 0);
+            auto *noteLabel = dlg.findChild<QLabel *>(QStringLiteral("closeActionNote"));
+            QVERIFY(noteLabel);
+            QVERIFY(!noteLabel->text().isEmpty());
+            box->setCurrentIndex(1);
+            QVERIFY(!Prefs::instance()->closeToTray());
+            box->setCurrentIndex(0);
+            QVERIFY(Prefs::instance()->closeToTray());
+        }
+
+        // Without a tray (offscreen here) closing must still quit, never strand
+        // an invisible window.
+        if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+            MainWindow window;
+            window.show();
+            QVERIFY(!window.closeHidesToTray());
+            QVERIFY(window.close());
+            QVERIFY(!window.isVisible());
+            QVERIFY(!window.isHiddenToTray());
+        }
+
+        // "Quit" setting: closing quits.
+        Prefs::instance()->setCloseToTray(false);
+        {
+            MainWindow window;
+            window.show();
+            QVERIFY(!window.closeHidesToTray());
+            QVERIFY(window.close());
+            QVERIFY(!window.isHiddenToTray());
+        }
+
+        // The Quit action always quits, even with the tray on, and can run twice.
+        Prefs::instance()->setCloseToTray(true);
+        {
+            MainWindow window;
+            window.show();
+            window.quitApp();
+            QVERIFY(!window.isVisible());
+            QVERIFY(!window.closeHidesToTray());
+            window.quitApp();
+            // Once quitting, it cannot be brought back from the tray.
+            window.showAndRaise();
+            QVERIFY(!window.isVisible());
+        }
     }
 
     void shortcutHintsAndMenuRoles() {

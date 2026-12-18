@@ -36,6 +36,10 @@ public:
     bool attachmentCacheLocalFirst() const;
     qint64 attachmentCacheMaxBytes() const;
     bool anonymousStats() const;
+    // Closing the main window keeps the app running in the system tray (macOS:
+    // the menu bar) instead of quitting. On by default; falls back to quitting
+    // when the desktop has no tray.
+    bool closeToTray() const;
     void setTheme(int v);
     void setLang(int v);
     void setFontSize(int v);
@@ -51,6 +55,7 @@ public:
     void setAttachmentCacheLocalFirst(bool v);
     void setAttachmentCacheMaxBytes(qint64 v);
     void setAnonymousStats(bool v);
+    void setCloseToTray(bool v);
 
 signals:
     void changed();
