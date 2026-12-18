@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "core/markdownast.h"
 #include "core/models.h"
 #include "core/tasks.h"
 
@@ -361,28 +362,11 @@ QList<Heading> outline(const QString &body) {
 }
 
 QString toggleTask(const QString &body, int index) {
-    if (index < 0) return body;
-    struct Tasks { int wanted; int count = 0; qsizetype offset = -1; } tasks{index};
-    MD_PARSER parser{};
-    parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_WIKILINKS;
-    parser.enter_block = [](MD_BLOCKTYPE type, void *detail, void *data) -> int {
-        auto &tasks = *static_cast<Tasks *>(data);
-        if (type == MD_BLOCK_LI) {
-            const auto &li = *static_cast<MD_BLOCK_LI_DETAIL *>(detail);
-            if (li.is_task && tasks.count++ == tasks.wanted) tasks.offset = li.task_mark_offset;
-        }
-        return 0;
-    };
-    parser.leave_block = [](MD_BLOCKTYPE, void *, void *) { return 0; };
-    parser.enter_span = [](MD_SPANTYPE, void *, void *) { return 0; };
-    parser.leave_span = [](MD_SPANTYPE, void *, void *) { return 0; };
-    parser.text = [](MD_TEXTTYPE, const MD_CHAR *, MD_SIZE, void *) { return 0; };
-    QByteArray source = body.toUtf8();
-    if (md_parse(source.constData(), MD_SIZE(source.size()), &parser, &tasks) != 0 || tasks.offset < 0 || tasks.offset >= source.size()) return body;
-    int lineNo = 0;
-    for (qsizetype i = 0; i < tasks.offset; ++i)
-        if (source[i] == '\n') ++lineNo;
-    return tasks::toggleTaskLine(body, lineNo);
+    // The task the AST numbered (spec §2.4.7), found by its source line, so
+    // task-looking lines in HTML blocks or front matter do not shift the count.
+    const QList<int> lines = ast::taskLines(body);
+    if (index < 0 || index >= lines.size()) return body;
+    return tasks::toggleTaskLine(body, lines[index]);
 }
 
 QString linkContext(const QString &body, const QString &title, int max) {

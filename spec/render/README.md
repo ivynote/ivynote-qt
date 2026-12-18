@@ -82,7 +82,7 @@ doc        { type:"doc", version:1, locked?:true, properties?:[{key,value}], chi
 4. 字符引用（`&amp;` `&#x4E2D;` 等）和反斜杠转义在 `text`、`mark`、`alt` 中解码；`code` 中保留原样（CommonMark 规定）。
 5. `code` 块的 `text` 去掉末尾换行，不论是围栏还是缩进代码块。
 6. 紧凑列表（`tight: true`）的项内容也是 `paragraph`，只是绘制时不加段落间距（第 5.3 节）。
-7. 任务编号 `index` 按**源码顺序**从 0 开始，父任务先于子任务，跳过代码块，与 `toggleTask` 一致。
+7. 任务编号 `index` 按**源码顺序**从 0 开始，父任务先于子任务，只数 AST 里的任务项（代码块、HTML 块、段落里像任务的行都不算；引用里的任务算）。点击复选框按 `index` 找到该任务在源码中的行再切换（参考实现 `taskLines`、`toggleTask`），不能按“第 n 行像任务的文本”去数，否则会勾错行。行号从整篇笔记开头算，含 front matter。
 8. `due` 只出现在任务项直属的 `paragraph` 中，从 `text` 里切出（客户端开发指南 9.4）：`📅 YYYY-MM-DD[ HH:MM]` → `date`，`🔁 every …` → `repeat`（`rule` 小写、空白合并），`✅ YYYY-MM-DD` → `done`。
 9. `slug`：标题行内节点的纯文本（行内代码取内容，双链取别名或目标）→ 转小写 → 去首尾空白 → 去 HTML 标签 → 只留字母、数字、空白和 `-` → 空白串转 `-`。双链 `#小节` 用同一函数。
 10. front matter 不进入 `children`；加密笔记不解析正文。
@@ -92,6 +92,7 @@ doc        { type:"doc", version:1, locked?:true, properties?:[{key,value}], chi
 - 每个 `fixtures/NN-name.md` 解析后与 `NN-name.ast.json` 深度相等。
 - 原生端在单元测试里遍历目录比较，失败时打印第一个不同的路径（如 `children[3].children[0].text`）。
 - 改动解析行为时：先改 `ast.ts`，`UPDATE_FIXTURES=1 npx vitest run ast` 重新生成，评审 JSON 的差异，再同步到原生仓库。
+- 每个 fixture 里的每个任务：按 `index` 切换后重新解析，只有这个任务的勾选状态变了，其他任务不变（各端遍历 fixtures 测试，见 `09-task-index`）。
 - 新发现的差异先补用例，再修实现。
 
 ## 4. tokens.json

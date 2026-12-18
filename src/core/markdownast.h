@@ -103,6 +103,11 @@ Frontmatter parseFrontmatter(const QString &src);
 // Parses a note body into the normalized Ivynote AST v1.
 Doc parseNote(const QString &src);
 
+// The 0-based source line of each task, in taskIndex order (spec §2.4.7).
+// Lines count from the top of the whole note, front matter included, so a
+// toggle by index edits the line the AST numbered.
+QList<int> taskLines(const QString &src);
+
 // Serializes the AST to the spec's canonical JSON shape (spec §2).
 QJsonObject toJson(const Doc &doc);
 

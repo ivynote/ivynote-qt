@@ -1,0 +1,232 @@
+{
+	"type": "doc",
+	"version": 1,
+	"properties": [
+		{
+			"key": "title",
+			"value": "任务编号"
+		}
+	],
+	"children": [
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "None of these is a task."
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "A paragraph\n2. [ ] cannot start an ordered list at 2"
+				}
+			]
+		},
+		{
+			"type": "html",
+			"text": "<details>\n- [ ] inside an HTML block\n</details>"
+		},
+		{
+			"type": "code",
+			"lang": "md",
+			"text": "```\n- [ ] inside a fence nested in a longer fence\n```"
+		},
+		{
+			"type": "code",
+			"lang": "",
+			"text": "- [ ] inside indented code"
+		},
+		{
+			"type": "paragraph",
+			"children": [
+				{
+					"type": "text",
+					"text": "These are tasks, numbered in source order:"
+				}
+			]
+		},
+		{
+			"type": "list",
+			"ordered": false,
+			"tight": true,
+			"children": [
+				{
+					"type": "item",
+					"task": {
+						"checked": false,
+						"index": 0
+					},
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "first"
+								}
+							]
+						},
+						{
+							"type": "list",
+							"ordered": false,
+							"tight": true,
+							"children": [
+								{
+									"type": "item",
+									"task": {
+										"checked": true,
+										"index": 1
+									},
+									"children": [
+										{
+											"type": "paragraph",
+											"children": [
+												{
+													"type": "text",
+													"text": "child of first"
+												}
+											]
+										}
+									]
+								}
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "blockquote",
+			"children": [
+				{
+					"type": "list",
+					"ordered": false,
+					"tight": true,
+					"children": [
+						{
+							"type": "item",
+							"task": {
+								"checked": false,
+								"index": 2
+							},
+							"children": [
+								{
+									"type": "paragraph",
+									"children": [
+										{
+											"type": "text",
+											"text": "in a quote"
+										}
+									]
+								}
+							]
+						},
+						{
+							"type": "item",
+							"task": {
+								"checked": true,
+								"index": 3
+							},
+							"children": [
+								{
+									"type": "paragraph",
+									"children": [
+										{
+											"type": "text",
+											"text": "also in the quote"
+										}
+									]
+								}
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "list",
+			"ordered": true,
+			"start": 1,
+			"tight": true,
+			"children": [
+				{
+					"type": "item",
+					"task": {
+						"checked": false,
+						"index": 4
+					},
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "ordered"
+								}
+							]
+						},
+						{
+							"type": "blockquote",
+							"children": [
+								{
+									"type": "list",
+									"ordered": false,
+									"tight": true,
+									"children": [
+										{
+											"type": "item",
+											"task": {
+												"checked": false,
+												"index": 5
+											},
+											"children": [
+												{
+													"type": "paragraph",
+													"children": [
+														{
+															"type": "text",
+															"text": "in a quote inside an item"
+														}
+													]
+												}
+											]
+										}
+									]
+								}
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			"type": "list",
+			"ordered": false,
+			"tight": true,
+			"children": [
+				{
+					"type": "item",
+					"task": {
+						"checked": false,
+						"index": 6
+					},
+					"children": [
+						{
+							"type": "paragraph",
+							"children": [
+								{
+									"type": "text",
+									"text": "last"
+								}
+							]
+						}
+					]
+				}
+			]
+		}
+	]
+}
