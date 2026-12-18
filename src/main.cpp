@@ -8,11 +8,36 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QCryptographicHash>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QLockFile>
 #include <QMessageBox>
 #include <QStandardPaths>
 #include <QTimer>
 #include <sodium.h>
+
+namespace {
+
+// Per user and data folder, so two accounts on one machine never meet.
+QString instanceServerName() {
+    const QByteArray key = QCryptographicHash::hash(vaults::dataRoot().toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    return QStringLiteral("ivynote-") + QString::fromLatin1(key);
+}
+
+// Asks the running instance to bring its window forward (it may be hidden in
+// the tray). True if it answered.
+bool activateRunningInstance() {
+    QLocalSocket socket;
+    socket.connectToServer(instanceServerName());
+    if (!socket.waitForConnected(1000)) return false;
+    socket.write("show\n");
+    if (!socket.waitForBytesWritten(1000)) return false;
+    // Wait for the acknowledgement so the message is not lost when we exit.
+    return socket.waitForReadyRead(2000) && socket.readAll().startsWith("ok");
+}
+
+} // namespace
 
 int main(int argc, char *argv[]) {
 #ifdef Q_OS_LINUX
@@ -53,14 +78,40 @@ int main(int argc, char *argv[]) {
     QLockFile lock(vaults::dataRoot() + QStringLiteral("/ivynote.lock"));
     lock.setStaleLockTime(0);
     if (!lock.tryLock(200)) {
+        if (activateRunningInstance()) return 0;
         QMessageBox::information(nullptr, T("常青笔记"), T("常青笔记已经在运行。"));
         return 0;
     }
     vaults::migrateLegacyData();
 
+    // The window may close to the tray; the app quits explicitly (Quit action,
+    // tray menu, or closing the window when the tray is off or missing).
+    app.setQuitOnLastWindowClosed(false);
+
     MainWindow w;
+    // A second launch brings this window forward instead of just failing.
+    QLocalServer instanceServer;
+    instanceServer.setSocketOptions(QLocalServer::UserAccessOption);
+    QLocalServer::removeServer(instanceServerName()); // stale socket of a crashed run; we hold the lock
+    if (instanceServer.listen(instanceServerName())) {
+        QObject::connect(&instanceServer, &QLocalServer::newConnection, &w, [&instanceServer, &w] {
+            while (QLocalSocket *socket = instanceServer.nextPendingConnection()) {
+                QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+                QObject::connect(socket, &QLocalSocket::readyRead, &w, [socket, &w] {
+                    if (!socket->canReadLine()) return;
+                    if (socket->readLine().trimmed() == "show") w.showAndRaise();
+                    socket->write("ok\n");
+                    socket->flush();
+                    socket->disconnectFromServer();
+                });
+                // Drop clients that connect and say nothing.
+                QTimer::singleShot(5000, socket, [socket] { socket->abort(); });
+            }
+        });
+    }
     w.show();
     w.start();
+
     if (const QString shot = qEnvironmentVariable("IVY_SCREENSHOT"); !shot.isEmpty()) {
         const int delay = qEnvironmentVariableIntValue("IVY_SCREENSHOT_DELAY");
         QTimer::singleShot(delay > 0 ? delay : 2500, &app, [&w, shot] {

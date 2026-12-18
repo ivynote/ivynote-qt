@@ -22,6 +22,7 @@ class QActionGroup;
 class QMenu;
 class QTabBar;
 class QToolBar;
+class QSystemTrayIcon;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -32,9 +33,18 @@ public:
     // Opens the last vault, or makes a first local one so the app is usable at once.
     void start();
 
+    // Brings the window back from the tray (or from minimized) and focuses it.
+    void showAndRaise();
+    // Saves everything and quits the application, whatever the close setting.
+    void quitApp();
+    // Whether closing the window now would hide it to the tray instead of quitting.
+    bool closeHidesToTray() const;
+    bool isHiddenToTray() const { return m_hiddenToTray; }
+
 protected:
     void closeEvent(QCloseEvent *e) override;
     void changeEvent(QEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *e) override;
 
 private:
     bool openVault(const QString &id);
@@ -78,6 +88,9 @@ private:
     void rescheduleAgendaTask(const QString &noteId, int line, const QString &rawLine,
                               const std::optional<tasks::Due> &due, const QString &repeat);
     void refreshNoteTabs();
+    void updateTray();
+    void hideToTray();
+    void shutdown();
 
     QPointer<Session> m_session;
     LocalBackupManager *m_backup = nullptr;
@@ -109,4 +122,9 @@ private:
     QAction *m_fullWidthAction = nullptr;
     QList<QAction *> m_noteActions;
     QList<QAction *> m_remoteActions;
+    QSystemTrayIcon *m_tray = nullptr;
+    QMenu *m_trayMenu = nullptr;
+    bool m_hiddenToTray = false;
+    bool m_quitting = false; // a real quit is under way: close must not hide to the tray
+    bool m_shutDown = false; // shutdown() already ran
 };
