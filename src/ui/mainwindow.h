@@ -125,6 +125,9 @@ private:
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;
     bool m_hiddenToTray = false;
+    // Deadline (ms since epoch) until which a messageClicked counts as a click on
+    // our own tray balloon. 0: no balloon of ours is showing.
+    qint64 m_trayMessageUntil = 0;
     bool m_quitting = false; // a real quit is under way: close must not hide to the tray
     bool m_shutDown = false; // shutdown() already ran
 };
