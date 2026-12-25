@@ -1413,7 +1413,17 @@ void MainWindow::updateTray() {
             showAndRaise();
 #endif
         });
-        connect(m_tray, &QSystemTrayIcon::messageClicked, this, &MainWindow::showAndRaise);
+        // On Linux Qt's D-Bus tray turns every org.freedesktop.Notifications
+        // ActionInvoked signal into messageClicked, whichever app's notification
+        // it was for. Taken as is, any other notification clicked or dismissed
+        // with an action would call showAndRaise(): on KDE Wayland the denied
+        // activation then flashes the taskbar entry. Only a click while our own
+        // balloon is up counts.
+        connect(m_tray, &QSystemTrayIcon::messageClicked, this, [this] {
+            const bool ours = m_trayMessageUntil > 0 && QDateTime::currentMSecsSinceEpoch() <= m_trayMessageUntil;
+            m_trayMessageUntil = 0;
+            if (ours) showAndRaise();
+        });
     }
     // Rebuilt every time so a language change reaches the menu.
     m_trayMenu->clear();
@@ -1459,6 +1469,7 @@ void MainWindow::hideToTray() {
     // Tell once where the window went.
     if (!s.value(QStringLiteral("window/trayHintShown"), false).toBool() && m_tray && QSystemTrayIcon::supportsMessages()) {
         s.setValue(QStringLiteral("window/trayHintShown"), true);
+        m_trayMessageUntil = QDateTime::currentMSecsSinceEpoch() + 6000 + 30000;
         m_tray->showMessage(T("常青笔记仍在运行"),
                             T("窗口已最小化到系统托盘，点击托盘图标即可重新打开。可在设置中改为关闭即退出。"),
                             icons::appIcon(), 6000);
