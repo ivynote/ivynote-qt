@@ -1368,7 +1368,7 @@ private slots:
             mime.setData("application/x-ivynote-note", ids.join(u'\n').toUtf8());
             QDragEnterEvent enter(pos, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
             QApplication::sendEvent(view->viewport(), &enter);
-            QDragMoveEvent over(QPointF(pos), Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QDragMoveEvent over(pos, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
             QApplication::sendEvent(view->viewport(), &over);
             const QString line = view->delegate()->lineKey;
             QDropEvent ev(pos, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
