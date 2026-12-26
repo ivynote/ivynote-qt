@@ -145,13 +145,11 @@ const char *kModes[] = {"live", "source", "split", "read"};
 // Cross-device preferences, aligned with web/Tauri /me/prefs schema.
 // Typography (font size, line height, letter spacing, column width) stays local-only.
 void pushPrefs(Session *s) {
-    if (!s || !s->isRemote() || !s->signedIn()) return;
+    if (!s) return;
     Prefs *p = Prefs::instance();
-    s->api()->putJson(QStringLiteral("/me/prefs"),
-                      QJsonObject{{"editorMode", QLatin1String(kModes[p->editorMode()])},
-                                  {"defaultNoteFolder", p->defaultNoteFolder()},
-                                  {"defaultNoteTitle", p->defaultNoteTitle()}},
-                      s, [](const ApiReply &) {});
+    s->savePrefs(QJsonObject{{"editorMode", QLatin1String(kModes[p->editorMode()])},
+                             {"defaultNoteFolder", p->defaultNoteFolder()},
+                             {"defaultNoteTitle", p->defaultNoteTitle()}});
 }
 
 void collectFolderOptions(const QHash<QString, Folder> &folders, const QString &parentId, int depth, QComboBox *box) {

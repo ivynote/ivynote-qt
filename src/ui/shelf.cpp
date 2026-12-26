@@ -3,6 +3,7 @@
 #include "core/format.h"
 #include "core/i18n.h"
 #include "core/models.h"
+#include "core/order.h"
 #include "sync/engine.h"
 #include "ui/icons.h"
 #include "ui/theme.h"
@@ -33,6 +34,8 @@ const char *kNoteMime = "application/x-ivynote-note";
 const char *kFolderMime = "application/x-ivynote-folder";
 constexpr int kRowH = 30;
 constexpr int kGap = 10;
+// As the account stores them; in the order of SortBy.
+const QStringList kSortNames{QStringLiteral("updated"), QStringLiteral("created"), QStringLiteral("title"), QStringLiteral("manual")};
 
 QString settingsKey(Session *s, const char *k) { return QStringLiteral("vault/%1/%2").arg(s->info().id, QLatin1String(k)); }
 
@@ -191,6 +194,12 @@ void ShelfDelegate::paint(QPainter *p, const QStyleOptionViewItem &opt, const QM
         p->setPen(QPen(Theme::alpha(k.ivy, 0.5), 1));
         p->setBrush(Qt::NoBrush);
         p->drawRoundedRect(QRectF(pill).adjusted(0.5, 0.5, -0.5, -0.5), rad, rad);
+    }
+
+    if (!lineKey.isEmpty() && r.key == lineKey) {
+        const qreal y = lineAfter ? rect.bottom() - 0.5 : rect.top() + 1.5;
+        p->setPen(QPen(k.ivy, 2, Qt::SolidLine, Qt::RoundCap));
+        p->drawLine(QPointF(8 + r.depth * 16 + 22, y), QPointF(rect.right() - 12, y));
     }
 
     if (r.kind == TreeRow::Heading) {
@@ -433,6 +442,10 @@ void ShelfView::keyPressEvent(QKeyEvent *e) {
     if (!idx.isValid()) return QListView::keyPressEvent(e);
     const ShelfRow &r = shelfModel()->row(idx.row());
     if (e->key() == Qt::Key_Up || e->key() == Qt::Key_Down) clearMulti();
+    if (e->modifiers() == Qt::AltModifier && (e->key() == Qt::Key_Up || e->key() == Qt::Key_Down)) {
+        emit stepPressed(idx.row(), e->key() == Qt::Key_Up ? -1 : 1);
+        return;
+    }
     switch (e->key()) {
     case Qt::Key_Return:
     case Qt::Key_Enter:
@@ -471,6 +484,23 @@ void ShelfView::contextMenuEvent(QContextMenuEvent *e) {
     if (idx.isValid()) emit contextMenu(idx.row(), e->globalPos());
 }
 
+int ShelfView::orderRowAt(const QPoint &pos, const QMimeData *mime, bool *after) const {
+    const QModelIndex idx = indexAt(pos);
+    if (!idx.isValid() || !mayOrder || !mime->hasFormat(kNoteMime)) return -1;
+    const ShelfRow &r = shelfModel()->row(idx.row());
+    if (r.kind != TreeRow::NoteRow || r.trash || !mayOrder(splitIds(QString::fromUtf8(mime->data(kNoteMime))), r)) return -1;
+    *after = pos.y() > visualRect(idx).bottom() - kRowH / 2;
+    return idx.row();
+}
+
+void ShelfView::clearDropMarks() {
+    m_expandTimer.stop();
+    m_expandRow = -1;
+    m_delegate->dropKey.clear();
+    m_delegate->lineKey.clear();
+    viewport()->update();
+}
+
 int ShelfView::dropRowAt(const QPoint &pos, const QMimeData *mime) const {
     const QModelIndex idx = indexAt(pos);
     if (!idx.isValid()) return -1;
@@ -490,10 +520,16 @@ void ShelfView::dragEnterEvent(QDragEnterEvent *e) {
 }
 
 void ShelfView::dragMoveEvent(QDragMoveEvent *e) {
-    const int row = dropRowAt(e->position().toPoint(), e->mimeData());
-    const QString key = row >= 0 ? shelfModel()->row(row).key : QString();
-    if (key != m_delegate->dropKey) {
+    // Next to a note in the manual order, otherwise into a notebook.
+    bool after = false;
+    const int line = orderRowAt(e->position().toPoint(), e->mimeData(), &after);
+    const int row = line >= 0 ? line : dropRowAt(e->position().toPoint(), e->mimeData());
+    const QString lineKey = line >= 0 ? shelfModel()->row(line).key : QString();
+    const QString key = line < 0 && row >= 0 ? shelfModel()->row(row).key : QString();
+    if (key != m_delegate->dropKey || lineKey != m_delegate->lineKey || after != m_delegate->lineAfter) {
         m_delegate->dropKey = key;
+        m_delegate->lineKey = lineKey;
+        m_delegate->lineAfter = after;
         viewport()->update();
     }
     const int under = indexAt(e->position().toPoint()).row();
@@ -510,16 +546,21 @@ void ShelfView::dragMoveEvent(QDragMoveEvent *e) {
 }
 
 void ShelfView::dragLeaveEvent(QDragLeaveEvent *e) {
-    m_delegate->dropKey.clear();
-    m_expandTimer.stop();
-    viewport()->update();
+    clearDropMarks();
     QListView::dragLeaveEvent(e);
 }
 
 void ShelfView::dropEvent(QDropEvent *e) {
-    m_expandTimer.stop();
-    m_delegate->dropKey.clear();
-    viewport()->update();
+    clearDropMarks();
+    bool after = false;
+    if (const int line = orderRowAt(e->position().toPoint(), e->mimeData(), &after); line >= 0) {
+        const QStringList ids = splitIds(QString::fromUtf8(e->mimeData()->data(kNoteMime)));
+        clearMulti();
+        emit placed(ids, line, after);
+        e->setDropAction(Qt::CopyAction); // the model is rebuilt; nothing to remove
+        e->accept();
+        return;
+    }
     const int row = dropRowAt(e->position().toPoint(), e->mimeData());
     if (row < 0) return e->ignore();
     const QString mime = e->mimeData()->hasFormat(kFolderMime) ? QLatin1String(kFolderMime) : QLatin1String(kNoteMime);
@@ -623,6 +664,17 @@ Shelf::Shelf(QWidget *parent) : QWidget(parent), m_model(new ShelfModel(this)), 
     connect(m_view, &ShelfView::contextMenu, this, &Shelf::onContextMenu);
     connect(m_view, &ShelfView::headingButton, this, &Shelf::onHeadingButton);
     connect(m_view, &ShelfView::dropped, this, &Shelf::onDropped);
+    connect(m_view, &ShelfView::placed, this, &Shelf::onPlaced);
+    connect(m_view, &ShelfView::stepPressed, this, &Shelf::stepRow);
+    m_view->mayOrder = [this](const QStringList &ids, const ShelfRow &r) {
+        if (!m_engine || m_sort != SortBy::Manual) return false;
+        if (r.dropFolder != kNoDrop) return true;
+        // Pinned notes and tags are views: what is not in them already does
+        // not get in by being dropped there.
+        QSet<QString> inside;
+        for (const Note *n : branchNotes(r.parent, m_engine->noteList(), m_engine->folderList())) inside.insert(n->id);
+        return std::all_of(ids.begin(), ids.end(), [&](const QString &id) { return inside.contains(id); });
+    };
     connect(m_view, &ShelfView::deletePressed, this, &Shelf::deleteRow);
     connect(m_view, &ShelfView::renamePressed, this, &Shelf::renameRow);
     connect(Theme::instance(), &Theme::changed, this, [this] {
@@ -633,6 +685,7 @@ Shelf::Shelf(QWidget *parent) : QWidget(parent), m_model(new ShelfModel(this)), 
 void Shelf::setSession(Session *session) {
     if (m_session) saveState();
     if (m_engine) m_engine->disconnect(this);
+    if (m_session) m_session->disconnect(this);
     m_session = session;
     m_engine = session ? session->engine() : nullptr;
     m_current.clear();
@@ -641,6 +694,15 @@ void Shelf::setSession(Session *session) {
     if (session) {
         loadState();
         connect(m_engine, &SyncEngine::dataChanged, this, [this] { m_rebuildTimer.start(); });
+        // The sort order follows the account, as in the web client.
+        connect(session, &Session::prefsReceived, this, [this](const QJsonObject &o) {
+            const int by = int(kSortNames.indexOf(o.value(QLatin1String("sortBy")).toString()));
+            if (by < 0) return;
+            const QString dir = o.value(QLatin1String("sortDir")).toString();
+            applySort(SortBy(by), dir == QLatin1String("asc")    ? SortDir::Asc
+                                  : dir == QLatin1String("desc") ? SortDir::Desc
+                                                                 : defaultSortDir(SortBy(by)));
+        });
     }
     updateHeader();
     rebuild();
@@ -660,7 +722,8 @@ void Shelf::loadState() {
     m_expanded.clear();
     const QStringList list = s.value(settingsKey(m_session, "expanded"), QStringList{QStringLiteral("v:pinned")}).toStringList();
     for (const QString &k : list) m_expanded.insert(k);
-    m_sort = SortBy(s.value(settingsKey(m_session, "sort"), 0).toInt());
+    m_sort = SortBy(std::clamp(s.value(settingsKey(m_session, "sort"), 0).toInt(), 0, int(kSortNames.size()) - 1));
+    m_sortDir = SortDir(std::clamp(s.value(settingsKey(m_session, "sortDir"), int(defaultSortDir(m_sort))).toInt(), 0, 1));
     m_limits.clear();
 }
 
@@ -669,6 +732,7 @@ void Shelf::saveState() {
     QSettings s;
     s.setValue(settingsKey(m_session, "expanded"), QStringList(m_expanded.begin(), m_expanded.end()));
     s.setValue(settingsKey(m_session, "sort"), int(m_sort));
+    s.setValue(settingsKey(m_session, "sortDir"), int(m_sortDir));
 }
 
 void Shelf::rebuild() {
@@ -680,6 +744,7 @@ void Shelf::rebuild() {
         in.tags = m_engine->tagList();
         in.expanded = m_expanded;
         in.sortBy = m_sort;
+        in.sortDir = m_sortDir;
         in.limits = m_limits;
         for (const TreeRow &t : buildTree(in)) {
             ShelfRow r;
@@ -731,7 +796,10 @@ void Shelf::rebuild() {
     m_model->setRows(rows);
     m_view->verticalScrollBar()->setValue(scroll);
     const int cur = m_model->indexOfNote(m_current);
-    if (cur >= 0 && m_view->currentIndex().row() != cur) {
+    // The open note may be picked on another branch it shows on, as pinned.
+    const QModelIndex at = m_view->currentIndex();
+    const bool onIt = at.isValid() && m_model->row(at.row()).kind == TreeRow::NoteRow && m_model->row(at.row()).id == m_current;
+    if (cur >= 0 && !onIt) {
         const QSignalBlocker block(m_view->selectionModel());
         m_view->setCurrentIndex(m_model->index(cur, 0));
     }
@@ -925,6 +993,16 @@ void Shelf::onContextMenu(int row, const QPoint &global) {
         });
         menu.addAction(icons::themed("edit"), T("重命名"), this, [this, row] { renameRow(row); });
         menu.addAction(icons::themed("move"), T("移动到…"), this, [this, id] { emit moveNotes({id}); });
+        if (m_sort == SortBy::Manual) {
+            for (const int by : {-1, 1}) {
+                QAction *a = menu.addAction(icons::themed(by < 0 ? "arrow-up" : "arrow-down"), by < 0 ? T("上移") : T("下移"), this, [this, key = r.key, by] {
+                    const int at = m_model->indexOfKey(key);
+                    if (at >= 0) stepRow(at, by);
+                });
+                a->setShortcut(QKeySequence(Qt::ALT | (by < 0 ? Qt::Key_Up : Qt::Key_Down)));
+                a->setEnabled(stepOf(r, by) >= 0);
+            }
+        }
         menu.addAction(icons::themed("diff"), T("对比差异 (Diff)"), this, [this, id] { emit diffRequested(id, QString()); });
         menu.addSeparator();
         menu.addAction(icons::themed("trash"), T("移到回收站"), this, [this, row] { deleteRow(row); });
@@ -1004,15 +1082,22 @@ void Shelf::batchMenu(const QStringList &ids, bool trash, const QPoint &global) 
 void Shelf::onHeadingButton(int which, const QPoint &global) {
     if (which == 0) {
         QMenu menu(this);
-        const QList<QPair<SortBy, const char *>> opts{{SortBy::Updated, "更新时间"}, {SortBy::Created, "创建时间"}, {SortBy::Title, "标题"}};
+        const QList<QPair<SortBy, const char *>> opts{{SortBy::Updated, "更新时间"}, {SortBy::Created, "创建时间"}, {SortBy::Title, "标题"}, {SortBy::Manual, "手动排序"}};
         for (const auto &[s, label] : opts) {
-            QAction *a = menu.addAction(T(label), this, [this, s] {
-                m_sort = s;
-                saveState();
-                rebuild();
-            });
+            // Picking another key starts with its usual order.
+            QAction *a = menu.addAction(T(label), this, [this, s] { chooseSort(s, defaultSortDir(s)); });
             a->setCheckable(true);
             a->setChecked(m_sort == s);
+        }
+        if (m_sort != SortBy::Manual) {
+            menu.addSeparator();
+            const bool title = m_sort == SortBy::Title;
+            for (const SortDir d : {SortDir::Asc, SortDir::Desc}) {
+                const char *label = d == SortDir::Asc ? (title ? "正序（A → Z）" : "正序（最早在前）") : (title ? "逆序（Z → A）" : "逆序（最新在前）");
+                QAction *a = menu.addAction(T(label), this, [this, d] { chooseSort(m_sort, d); });
+                a->setCheckable(true);
+                a->setChecked(m_sortDir == d);
+            }
         }
         menu.exec(global);
     } else if (which == 1) {
@@ -1020,6 +1105,73 @@ void Shelf::onHeadingButton(int which, const QPoint &global) {
     } else {
         emit newNote(QString());
     }
+}
+
+void Shelf::applySort(SortBy by, SortDir dir) {
+    if (by == m_sort && dir == m_sortDir) return;
+    m_sort = by;
+    m_sortDir = dir;
+    saveState();
+    rebuild();
+}
+
+void Shelf::chooseSort(SortBy by, SortDir dir) {
+    applySort(by, dir);
+    if (m_session)
+        m_session->savePrefs(QJsonObject{{"sortBy", kSortNames[int(by)]}, {"sortDir", dir == SortDir::Asc ? "asc" : "desc"}});
+}
+
+QList<const Note *> Shelf::branchOf(const ShelfRow &r) const {
+    return sortNotes(branchNotes(r.parent, m_engine->noteList(), m_engine->folderList()), SortBy::Manual, SortDir::Asc);
+}
+
+int Shelf::stepOf(const ShelfRow &r, int by) const {
+    if (!m_engine || m_sort != SortBy::Manual || r.kind != TreeRow::NoteRow || r.trash) return -1;
+    return stepIndex(branchOf(r), r.id, by);
+}
+
+void Shelf::stepRow(int row, int by) {
+    const ShelfRow r = m_model->row(row);
+    const int index = stepOf(r, by);
+    if (index < 0) return;
+    const auto places = placeNotes(branchOf(r), {m_engine->note(r.id)}, index);
+    for (auto it = places.begin(); it != places.end(); ++it) {
+        NotePatch p;
+        p.sort = it.value();
+        m_engine->updateNote(it.key(), p);
+    }
+    rebuild();
+    const int at = m_model->indexOfKey(r.key);
+    if (at < 0) return;
+    m_view->setCurrentIndex(m_model->index(at, 0));
+    m_view->scrollTo(m_model->index(at, 0));
+}
+
+void Shelf::onPlaced(const QStringList &ids, int row, bool after) {
+    if (!m_engine) return;
+    const ShelfRow r = m_model->row(row);
+    // The whole branch, rows behind "show more" included.
+    const QList<const Note *> list = branchOf(r);
+    int index = 0;
+    while (index < list.size() && list[index]->id != r.id) index++;
+    if (after) index++;
+    QList<const Note *> moved;
+    for (const QString &id : ids)
+        if (const Note *n = m_engine->note(id); n && !n->trashed()) moved << n;
+    auto places = placeNotes(list, moved, index);
+    // Notebook and place travel as one change where both apply.
+    for (const Note *n : std::as_const(moved)) {
+        NotePatch p;
+        if (r.dropFolder != kNoDrop) p.folderId = r.dropFolder;
+        if (places.contains(n->id)) p.sort = places.take(n->id);
+        m_engine->updateNote(n->id, p);
+    }
+    for (auto it = places.cbegin(); it != places.cend(); ++it) {
+        NotePatch p;
+        p.sort = it.value();
+        m_engine->updateNote(it.key(), p);
+    }
+    rebuild();
 }
 
 void Shelf::onDropped(const QString &mime, const QString &ids, int row) {

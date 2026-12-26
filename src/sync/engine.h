@@ -43,6 +43,7 @@ struct NotePatch {
     std::optional<QString> folderId;
     std::optional<QStringList> tags;
     std::optional<bool> pinned;
+    std::optional<double> sort; // place in the manual order, see core/order.h
     std::optional<bool> trashed;
 };
 
@@ -52,6 +53,7 @@ struct NoteInit {
     QString folderId;
     QStringList tags;
     bool pinned = false;
+    double sort = 0;
     qint64 createdAt = 0; // 0 = now; imports keep their dates
     QString id;           // "" = new random id; imports pre-assign ids to link notes
 };

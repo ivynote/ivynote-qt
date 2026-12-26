@@ -83,6 +83,7 @@ add_library(ivycore STATIC
     src/core/markdownast.cpp
     src/core/search.cpp
     src/core/tree.cpp
+    src/core/order.cpp
     src/core/i18n.cpp
     src/core/format.cpp
     src/core/notelock.cpp

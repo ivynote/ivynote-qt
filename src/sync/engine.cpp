@@ -20,6 +20,9 @@ Q_LOGGING_CATEGORY(lcSync, "ivy.sync")
 
 namespace {
 
+// Set once a full copy with the manual order has arrived.
+const QString kNoteOrderMeta = QStringLiteral("noteOrder");
+
 constexpr int kPushBatch = 200;
 // Below what the server reads; one larger change still goes out alone.
 constexpr qsizetype kPushBytes = 6 << 20;
@@ -96,6 +99,9 @@ bool SyncEngine::init() {
     // Remember the newest local stamp so new edits always sort after old ones.
     for (const auto &e : std::as_const(m_outbox)) m_hlc.observe(e.hlc);
     m_cursor = m_savedCursor = m_store->meta(QStringLiteral("cursor"), QStringLiteral("0")).toLongLong();
+    // Versions before the manual order dropped it from what they pulled. Fetch
+    // everything once more; edits waiting in the outbox stay.
+    if (m_transport && m_store->meta(kNoteOrderMeta, QString()).isEmpty()) m_cursor = 0;
     m_state.lastSyncAt = m_store->meta(QStringLiteral("lastSyncAt"), QStringLiteral("0")).toLongLong();
     m_state.ready = true;
     refreshState();
@@ -450,7 +456,7 @@ void SyncEngine::pull(Done done) {
         self->applyPull(res, snapshot);
         self->m_cursor = res.seq;
         // Data and cursor land in one transaction: the cursor never runs ahead.
-        self->persistNow();
+        if (self->persistNow() && snapshot) self->m_store->setMeta(kNoteOrderMeta, QStringLiteral("1"));
         done(TransportError::success());
     };
     if (snapshot) m_transport->snapshot(handle);
@@ -486,6 +492,7 @@ void SyncEngine::applyRemote(EntityType type, const T &remote, QHash<QString, T>
                     else if (f == QLatin1String("folderId")) merged.folderId = local->folderId;
                     else if (f == QLatin1String("tags")) merged.tags = local->tags;
                     else if (f == QLatin1String("pinned")) merged.pinned = local->pinned;
+                    else if (f == QLatin1String("sort")) { merged.sort = local->sort; merged.hasSort = true; }
                 }
             } else if constexpr (std::is_same_v<T, Folder>) {
                 for (auto it = pending->fields.begin(); it != pending->fields.end(); ++it) {
@@ -510,12 +517,18 @@ void SyncEngine::applyRemote(EntityType type, const T &remote, QHash<QString, T>
                 }
                 if (f.contains(QLatin1String("folderId"))) merged.folderId = f.value(QLatin1String("folderId")).toString();
                 if (f.contains(QLatin1String("pinned"))) merged.pinned = f.value(QLatin1String("pinned")).toBool();
+                if (f.contains(QLatin1String("sort"))) { merged.sort = f.value(QLatin1String("sort")).toDouble(); merged.hasSort = true; }
                 if (f.contains(QLatin1String("tags"))) {
                     merged.tags.clear();
                     for (const auto &v : f.value(QLatin1String("tags")).toArray()) merged.tags << v.toString();
                 }
             }
         }
+    }
+    if constexpr (std::is_same_v<T, Note>) {
+        // A server from before the manual order drops it: keep this device's.
+        if (!merged.hasSort && local != map.constEnd()) merged.sort = local->sort;
+        merged.hasSort = true;
     }
     map.insert(remote.id, merged);
     dirty.insert(remote.id);
@@ -704,6 +717,7 @@ Note SyncEngine::createNote(const NoteInit &init) {
     n.body = init.body;
     n.tags = init.tags;
     n.pinned = init.pinned;
+    n.sort = init.sort;
     n.words = md::wordCount(init.body);
     n.createdAt = init.createdAt > 0 ? init.createdAt : t;
     n.updatedAt = t;
@@ -713,6 +727,7 @@ Note SyncEngine::createNote(const NoteInit &init) {
     if (!n.folderId.isEmpty()) fields.insert(QStringLiteral("folderId"), n.folderId);
     if (!n.tags.isEmpty()) fields.insert(QStringLiteral("tags"), toJsonValue(n.tags));
     if (n.pinned) fields.insert(QStringLiteral("pinned"), true);
+    if (n.sort != 0) fields.insert(QStringLiteral("sort"), n.sort);
     enqueue(EntityType::Note, n.id, fields, false, 0);
     bump(true);
     return n;
@@ -743,16 +758,22 @@ void SyncEngine::updateNote(const QString &id, const NotePatch &p) {
         n->pinned = *p.pinned;
         fields.insert(QStringLiteral("pinned"), n->pinned);
     }
+    if (p.sort && *p.sort != n->sort) {
+        n->sort = *p.sort;
+        fields.insert(QStringLiteral("sort"), n->sort);
+    }
     if (p.trashed && *p.trashed != n->trashed()) {
         n->trashedAt = *p.trashed ? now() : 0;
         fields.insert(QStringLiteral("trashed"), *p.trashed);
     }
     if (fields.isEmpty()) return;
-    n->updatedAt = now();
+    const bool sorted = fields.contains(QLatin1String("sort"));
+    // Reordering is not an edit; the server leaves updatedAt alone as well.
+    if (!sorted || fields.size() > 1) n->updatedAt = now();
     m_dirty.notes.insert(id);
     const qint64 rev = n->rev;
     enqueue(EntityType::Note, id, fields, false, rev);
-    const bool structural = fields.contains(QLatin1String("trashed")) || fields.contains(QLatin1String("folderId")) ||
+    const bool structural = sorted || fields.contains(QLatin1String("trashed")) || fields.contains(QLatin1String("folderId")) ||
                             fields.contains(QLatin1String("pinned")) || fields.contains(QLatin1String("tags"));
     bump(structural);
 }
