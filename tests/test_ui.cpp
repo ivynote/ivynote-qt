@@ -37,6 +37,7 @@
 #include "ui/panels.h"
 #include "ui/render.h"
 #include "ui/taskpicker.h"
+#include "ui/shelf.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 #include "vault/backup.h"
@@ -1322,6 +1323,82 @@ private slots:
         QVERIFY(pane.editor()->document()->isUndoAvailable());
         pane.editor()->undo();
         QCOMPARE(pane.editor()->markdown(), QStringLiteral("alpha Beta"));
+    }
+
+    void shelfReordersByDragAndKeyboard() {
+        QTemporaryDir dir;
+        vaults::setDataRoot(dir.path());
+        VaultInfo info;
+        info.name = QStringLiteral("OrderTest");
+        info.kind = VaultInfo::Local;
+        QString msg;
+        QVERIFY(vaults::create(info, &msg));
+        // Opens in the manual order, as chosen before.
+        QSettings().setValue(QStringLiteral("vault/%1/sort").arg(info.id), int(SortBy::Manual));
+        Session::OpenError err = Session::OpenError::None;
+        std::unique_ptr<Session> session(Session::open(info, {}, &err, &msg));
+        QVERIFY(session != nullptr);
+        SyncEngine *e = session->engine();
+        const Folder f = e->createFolder(QStringLiteral("F"));
+        QHash<QString, QString> id;
+        const QStringList titles{"a", "b", "c", "d"};
+        for (int i = 0; i < titles.size(); ++i) id[titles[i]] = e->createNote({.title = titles[i], .createdAt = 1700000000000 - i * 1000}).id;
+        const Note inside = e->createNote({.title = "in", .folderId = f.id, .createdAt = 1700000000000});
+
+        Shelf shelf;
+        shelf.resize(260, 500);
+        shelf.setSession(session.get());
+        shelf.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&shelf));
+        auto *view = shelf.findChild<ShelfView *>();
+        QVERIFY(view);
+        auto *model = static_cast<ShelfModel *>(view->model());
+        auto root = [&] {
+            QString s;
+            for (const ShelfRow &r : model->rows())
+                if (r.kind == TreeRow::NoteRow && r.parent.isEmpty()) s += r.label;
+            return s;
+        };
+        QCOMPARE(root(), QStringLiteral("abcd"));
+
+        auto drop = [&](const QStringList &ids, const QString &on, bool lower) {
+            const QRect r = view->visualRect(model->index(model->indexOfKey(on), 0));
+            const QPoint pos(r.center().x(), lower ? r.bottom() - 4 : r.top() + 4);
+            QMimeData mime;
+            mime.setData("application/x-ivynote-note", ids.join(u'\n').toUtf8());
+            QDragEnterEvent enter(pos, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(view->viewport(), &enter);
+            QDragMoveEvent over(QPointF(pos), Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(view->viewport(), &over);
+            const QString line = view->delegate()->lineKey;
+            QDropEvent ev(pos, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(view->viewport(), &ev);
+            return line;
+        };
+        QCOMPARE(drop({id["d"]}, "/" + id["a"], true), "/" + id["a"]);
+        QCOMPARE(root(), QStringLiteral("adbc"));
+        QVERIFY(view->delegate()->lineKey.isEmpty());
+        drop({id["a"], id["d"]}, "/" + id["c"], true);
+        QCOMPARE(root(), QStringLiteral("bcad"));
+        // Next to a note of another notebook: filed and placed in one go.
+        shelf.setCurrentNote(inside.id);
+        drop({id["b"]}, f.id + "/" + inside.id, false);
+        QCOMPARE(root(), QStringLiteral("cad"));
+        QCOMPARE(e->note(id["b"])->folderId, f.id);
+        QVERIFY(model->indexOfKey(f.id + "/" + id["b"]) < model->indexOfKey(f.id + "/" + inside.id));
+        // On a notebook itself a note is only filed, without a line.
+        QVERIFY(drop({id["d"]}, f.id, false).isEmpty());
+        QCOMPARE(e->note(id["d"])->folderId, f.id);
+
+        shelf.setCurrentNote(id["a"]);
+        view->setCurrentIndex(model->index(model->indexOfKey("/" + id["a"]), 0));
+        QTest::keyClick(view, Qt::Key_Up, Qt::AltModifier);
+        QCOMPARE(root(), QStringLiteral("ac"));
+        QCOMPARE(model->row(view->currentIndex().row()).id, id["a"]); // the focus went along
+        QTest::keyClick(view, Qt::Key_Up, Qt::AltModifier); // at the top already
+        QCOMPARE(root(), QStringLiteral("ac"));
+        QTest::keyClick(view, Qt::Key_Down, Qt::AltModifier);
+        QCOMPARE(root(), QStringLiteral("ca"));
     }
 
     void longTitleShowsItsStart() {

@@ -478,9 +478,10 @@ void MainWindow::updateTitle() {
 void MainWindow::syncPrefsFromServer() {
     if (!m_session || !m_session->isRemote() || !m_session->signedIn()) return;
     QPointer<MainWindow> self(this);
-    m_session->api()->get(QStringLiteral("/me/prefs"), m_session, [self](const ApiReply &r) {
-        if (!self || !r.ok) return;
-        const QJsonObject o = r.json.toObject();
+    // At the start and after signing in only: later on, an open editor must not
+    // switch modes by itself. The shelf follows the sort order all along.
+    m_session->syncPrefs([self](const QJsonObject &o) {
+        if (!self) return;
         const QString mode = o.value(QLatin1String("editorMode")).toString();
         Prefs *p = Prefs::instance();
         const QStringList modes{QStringLiteral("live"), QStringLiteral("source"), QStringLiteral("split"), QStringLiteral("read")};

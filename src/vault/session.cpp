@@ -16,6 +16,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QImageReader>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QNetworkInformation>
@@ -27,11 +28,18 @@
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
+#include <utility>
 
 Session::Session(const VaultInfo &info, QObject *parent) : QObject(parent), m_info(info) {
     m_images.setMaxCost(256 * 1024); // KiB of decoded pixels
     m_imagePool.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 2, 4));
 }
+
+namespace {
+
+QString prefsEditsKey(const VaultInfo &info) { return QStringLiteral("vault/%1/prefsEdits").arg(info.id); }
+
+} // namespace
 
 Session *Session::open(const VaultInfo &info, const QByteArray &keyOverride, OpenError *err, QString *message, QObject *parent) {
     *err = OpenError::None;
@@ -76,6 +84,7 @@ Session *Session::open(const VaultInfo &info, const QByteArray &keyOverride, Ope
         s->m_transport = new ApiTransport(s->m_api);
         s->m_events = new EventStream(s->m_api, s);
         s->m_user = User::fromJson(info.user);
+        s->m_prefsEdits = QJsonDocument::fromJson(QSettings().value(prefsEditsKey(info)).toByteArray()).object();
     }
     s->m_engine = new SyncEngine(s->m_store, s->m_files, s->m_transport, device, s);
     s->m_engine->init();
@@ -167,6 +176,7 @@ void Session::wake() {
     m_engine->sync();
     m_events->reconnectNow();
     refreshMe();
+    syncPrefs();
 }
 
 void Session::refreshMe() {
@@ -184,6 +194,73 @@ void Session::refreshMe() {
             self->m_events->stop();
             emit self->needsSignIn();
         }
+    });
+}
+
+// --- account preferences ---
+
+void Session::storePrefsEdits() {
+    QSettings s;
+    if (m_prefsEdits.isEmpty()) s.remove(prefsEditsKey(m_info));
+    else s.setValue(prefsEditsKey(m_info), QJsonDocument(m_prefsEdits).toJson(QJsonDocument::Compact));
+}
+
+void Session::savePrefs(const QJsonObject &changes) {
+    if (!isRemote()) return;
+    for (auto it = changes.begin(); it != changes.end(); ++it) m_prefsEdits.insert(it.key(), it.value());
+    storePrefsEdits();
+    syncPrefs();
+}
+
+void Session::syncPrefs(std::function<void(const QJsonObject &)> done) {
+    if (!isRemote() || !signedIn() || m_closed) return;
+    if (done) m_prefsWaiting << std::move(done);
+    if (m_prefsRunning) {
+        m_prefsAgain = true;
+        return;
+    }
+    m_prefsRunning = true;
+    runPrefs();
+}
+
+void Session::runPrefs() {
+    m_prefsAgain = false;
+    QPointer<Session> self(this);
+    const auto finish = [self] {
+        if (!self) return;
+        if (self->m_prefsAgain && !self->m_closed) return self->runPrefs();
+        self->m_prefsRunning = false;
+    };
+    m_api->get(QStringLiteral("/me/prefs"), this, [self, finish](const ApiReply &r) {
+        if (!self || self->m_closed) return;
+        if (!r.ok) {
+            self->m_prefsWaiting.clear();
+            self->m_prefsAgain = false;
+            return finish();
+        }
+        const QJsonObject server = r.json.toObject();
+        const QJsonObject edits = self->m_prefsEdits;
+        QJsonObject merged = server;
+        for (auto it = edits.begin(); it != edits.end(); ++it) merged.insert(it.key(), it.value());
+        const auto waiting = std::exchange(self->m_prefsWaiting, {});
+        for (const auto &f : waiting) f(merged);
+        if (!self) return;
+        emit self->prefsReceived(merged);
+        if (!self) return;
+        const auto saved = [self, edits, finish] {
+            // Whatever changed again in the meantime still waits.
+            for (auto it = edits.begin(); it != edits.end(); ++it)
+                if (self->m_prefsEdits.value(it.key()) == it.value()) self->m_prefsEdits.remove(it.key());
+            self->storePrefsEdits();
+            finish();
+        };
+        if (merged == server) return saved();
+        self->m_api->putJson(QStringLiteral("/me/prefs"), merged, self, [self, saved, finish](const ApiReply &r) {
+            if (!self || self->m_closed) return;
+            if (r.ok) return saved();
+            self->m_prefsAgain = false;
+            finish();
+        });
     });
 }
 

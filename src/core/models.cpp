@@ -26,7 +26,7 @@ void putStamps(QJsonObject &o, const StampMap &m) {
 
 QJsonObject Note::toJson() const {
     QJsonObject o{{"id", id}, {"folderId", folderId}, {"title", title}, {"body", body},
-                  {"tags", QJsonArray::fromStringList(tags)}, {"pinned", pinned},
+                  {"tags", QJsonArray::fromStringList(tags)}, {"pinned", pinned}, {"sort", sort},
                   {"rev", double(rev)}, {"seq", double(seq)}, {"trashedAt", double(trashedAt)},
                   {"deleted", deleted}, {"words", words}, {"createdAt", double(createdAt)},
                   {"updatedAt", double(updatedAt)}};
@@ -42,6 +42,8 @@ Note Note::fromJson(const QJsonObject &o) {
     n.body = str(o, "body");
     for (const auto &v : o.value(QLatin1String("tags")).toArray()) n.tags << v.toString();
     n.pinned = flag(o, "pinned");
+    n.sort = o.value(QLatin1String("sort")).toDouble();
+    n.hasSort = o.contains(QLatin1String("sort"));
     n.rev = num(o, "rev");
     n.seq = num(o, "seq");
     n.trashedAt = num(o, "trashedAt");

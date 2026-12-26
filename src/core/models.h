@@ -17,6 +17,8 @@ struct Note {
     QString body;
     QStringList tags; // tag ids
     bool pinned = false;
+    double sort = 0;      // place in the manual order (order.h); 0 = never placed by hand
+    bool hasSort = true;  // false as sent by a server from before the manual order
     qint64 rev = 0;
     qint64 seq = 0;
     qint64 trashedAt = 0;

@@ -11,7 +11,11 @@ struct Note;
 struct Folder;
 struct Tag;
 
-enum class SortBy { Updated, Created, Title };
+enum class SortBy { Updated, Created, Title, Manual }; // stored as numbers: append only
+enum class SortDir { Asc, Desc };
+
+// The order a key starts with: names A to Z, dates newest first.
+SortDir defaultSortDir(SortBy by);
 
 struct TreeRow {
     enum Kind { Group, Heading, Create, FolderRow, TagRow, NoteRow, More };
@@ -41,10 +45,13 @@ struct TreeInput {
     QList<const Tag *> tags;
     QSet<QString> expanded;
     SortBy sortBy = SortBy::Updated;
+    SortDir sortDir = SortDir::Desc;
     QHash<QString, int> limits; // branch key -> notes shown
 };
 
-QList<const Note *> sortNotes(QList<const Note *> list, SortBy by, bool trash = false);
+QList<const Note *> sortNotes(QList<const Note *> list, SortBy by, SortDir dir, bool trash = false);
+// The live notes of a branch of the tree, by its key, in no particular order.
+QList<const Note *> branchNotes(const QString &branch, const QList<const Note *> &notes, const QList<const Folder *> &folders);
 QList<const Folder *> sortFolders(QList<const Folder *> list);
 QHash<QString, int> folderTotals(const QList<const Folder *> &folders, const QList<const Note *> &notes);
 QList<TreeRow> buildTree(const TreeInput &in);

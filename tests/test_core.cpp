@@ -10,6 +10,7 @@
 #include "core/notelock.h"
 #include "core/search.h"
 #include "core/tasks.h"
+#include "core/order.h"
 #include "core/tree.h"
 #include "storage/crypto.h"
 #include "storage/localstore.h"
@@ -232,6 +233,99 @@ private slots:
         for (const auto &r : rows) keys << r.key;
         QCOMPARE(keys, (QStringList{"v:pinned", "h:notes", "f1f1f1f1", "f2f2f2f2", "/n2n2n2n2", "v:trash", "v:trash/n3n3n3n3"}));
         QCOMPARE(rows[2].count, 1); // counts include sub-notebooks
+    }
+
+    // The same cases as the web client's order.test.ts: both must agree.
+    void manualOrder() {
+        constexpr qint64 T = 1793503505537;
+        QList<Note> notes;
+        auto reset = [&](const QString &ids, qint64 step) {
+            notes.clear();
+            for (int i = 0; i < ids.size(); ++i) {
+                Note n;
+                n.id = ids.mid(i, 1);
+                n.createdAt = T - i * step;
+                notes << n;
+            }
+        };
+        auto order = [&] {
+            QList<const Note *> l;
+            for (const Note &n : std::as_const(notes)) l << &n;
+            return sortNotes(l, SortBy::Manual, SortDir::Asc);
+        };
+        auto shown = [&] {
+            QString s;
+            for (const Note *n : order()) s += n->id;
+            return s;
+        };
+        auto at = [&](const QString &id) -> Note & {
+            for (Note &n : notes)
+                if (n.id == id) return n;
+            Q_UNREACHABLE();
+        };
+        auto move = [&](const QString &ids, int index) {
+            const auto list = order();
+            QList<const Note *> moved;
+            for (const QChar c : ids) moved << &at(QString(c));
+            const auto places = placeNotes(list, moved, index);
+            for (auto it = places.begin(); it != places.end(); ++it) at(it.key()).sort = it.value();
+            return int(places.size());
+        };
+
+        reset("abcde", 1000);
+        QCOMPARE(shown(), QStringLiteral("abcde")); // newest first
+        QCOMPARE(move("e", 1), 1);
+        QCOMPARE(shown(), QStringLiteral("aebcd"));
+        QCOMPARE(at("e").sort, -double(T) + 500);
+        QCOMPARE(move("a", 5), 1);
+        QCOMPARE(at("a").sort, -double(T) + 3001);
+        QCOMPARE(move("d", 0), 1);
+        QCOMPARE(at("d").sort, -double(T) + 499);
+        QCOMPARE(shown(), QStringLiteral("debca"));
+        QCOMPARE(move("e", 1), 0); // already there
+        QCOMPARE(move("e", 2), 0);
+        QCOMPARE(move("cd", 5), 2); // several keep their own order
+        QCOMPARE(shown(), QStringLiteral("ebadc"));
+
+        at("a").pinned = true;
+        QCOMPARE(shown(), QStringLiteral("aebdc"));
+        move("c", 0); // stops below the pinned one
+        QCOMPARE(shown(), QStringLiteral("acebd"));
+        QCOMPARE(stepIndex(order(), "c", -1), -1);
+        QCOMPARE(stepIndex(order(), "d", 1), -1);
+        move("e", stepIndex(order(), "e", 1));
+        QCOMPARE(shown(), QStringLiteral("acbed"));
+
+        reset("abcdefgh", 0); // imported with one and the same date
+        move("h", 3);
+        QCOMPARE(shown(), QStringLiteral("abchdefg"));
+
+        reset("abcde", 1000);
+        QString want = shown();
+        for (int i = 0; i < 500; ++i) { // endless moves into one spot
+            const QString last = want.right(1);
+            move(last, 1);
+            want = want.left(1) + last + want.mid(1, 3);
+            QCOMPARE(shown(), want);
+        }
+    }
+
+    void sortDirections() {
+        Note a, b, c;
+        a.id = "a"; a.title = "A"; a.createdAt = 1; a.updatedAt = 9;
+        b.id = "b"; b.title = "B"; b.createdAt = 2; b.updatedAt = 8;
+        c.id = "c"; c.createdAt = 3; c.updatedAt = 7;
+        auto shown = [&](SortBy by, SortDir dir) {
+            QString s;
+            for (const Note *n : sortNotes({&c, &a, &b}, by, dir)) s += n->id;
+            return s;
+        };
+        QCOMPARE(shown(SortBy::Title, SortDir::Asc), QStringLiteral("abc")); // untitled last, both ways
+        QCOMPARE(shown(SortBy::Title, SortDir::Desc), QStringLiteral("bac"));
+        QCOMPARE(shown(SortBy::Created, SortDir::Asc), QStringLiteral("abc"));
+        QCOMPARE(shown(SortBy::Created, SortDir::Desc), QStringLiteral("cba"));
+        QCOMPARE(shown(SortBy::Updated, SortDir::Asc), QStringLiteral("cba"));
+        QCOMPARE(shown(SortBy::Updated, SortDir::Desc), QStringLiteral("abc"));
     }
 
     void cipherRoundTrip() {

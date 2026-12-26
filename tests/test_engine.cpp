@@ -97,7 +97,10 @@ struct Rig {
     explicit Rig(bool fresh = false) {
         store = std::make_unique<LocalStore>(dir.filePath("v.db"), VaultCipher());
         store->open();
-        if (!fresh) store->setMeta("cursor", "1");
+        if (!fresh) {
+            store->setMeta("cursor", "1");
+            store->setMeta("noteOrder", "1");
+        }
         open();
     }
     void open() {
@@ -396,6 +399,86 @@ private slots:
         QCOMPARE(files.cacheEntryCount(), 0);
         QVERIFY(!files.hasFile("att0000000000001"));
         QVERIFY(files.hasUpload("local-pending001"));
+    }
+
+    void manualOrderIsNotAnEdit() {
+        Rig rig;
+        const Note n = rig.engine->createNote({.title = "a"});
+        QVERIFY(rig.syncAndWait());
+        const qint64 updated = rig.engine->note(n.id)->updatedAt;
+        QTest::qWait(3);
+        rig.transport.pushScript.push_back(hold());
+        rig.engine->updateNote(n.id, {.sort = -1793503505537.25});
+        QCOMPARE(rig.engine->note(n.id)->updatedAt, updated);
+        const auto &fields = rig.engine->outbox().constBegin()->fields;
+        QCOMPARE(fields.keys(), QStringList{"sort"});
+        QCOMPARE(fields.value("sort").toDouble(), -1793503505537.25);
+        // Waiting to be pushed, it survives a pull; so do both over a restart.
+        PullResponse p;
+        p.seq = 50;
+        Note remote = *rig.engine->note(n.id);
+        remote.title = "renamed";
+        remote.sort = 4;
+        p.notes = {remote};
+        rig.transport.pulls.push_back(p);
+        QVERIFY(rig.syncAndWait());
+        QCOMPARE(rig.engine->note(n.id)->title, QStringLiteral("renamed"));
+        QCOMPARE(rig.engine->note(n.id)->sort, -1793503505537.25);
+        rig.engine->persistNow();
+        rig.open();
+        QCOMPARE(rig.engine->note(n.id)->sort, -1793503505537.25);
+    }
+
+    void olderServerKeepsLocalOrder() {
+        Rig rig;
+        const Note n = rig.engine->createNote({.title = "a"});
+        rig.engine->updateNote(n.id, {.sort = 3.0});
+        PullResponse p;
+        p.seq = 50;
+        QJsonObject o = rig.engine->note(n.id)->toJson();
+        o.remove("sort"); // as such a server sends it
+        p.notes = {Note::fromJson(o)};
+        rig.transport.pulls.push_back(p);
+        QVERIFY(rig.syncAndWait());
+        QVERIFY(rig.engine->outbox().isEmpty());
+        QCOMPARE(rig.engine->note(n.id)->sort, 3.0);
+        // A server that knows the field is believed, 0 included.
+        o.insert("sort", 0);
+        p.seq = 60;
+        p.notes = {Note::fromJson(o)};
+        rig.transport.pulls.push_back(p);
+        QVERIFY(rig.syncAndWait());
+        QCOMPARE(rig.engine->note(n.id)->sort, 0.0);
+    }
+
+    // Older versions threw the order away: the first sync fetches all again.
+    void upgradeFetchesTheOrderOnce() {
+        Rig rig;
+        const Note n = rig.engine->createNote({.title = "kept"});
+        QVERIFY(rig.syncAndWait());
+        const Note mine = rig.engine->createNote({.title = "not pushed yet"});
+        rig.engine->persistNow();
+        rig.store->setMeta("noteOrder", "");
+        rig.open();
+        QCOMPARE(rig.engine->notes().size(), 2);
+        rig.transport.offline = true;
+        QVERIFY(!rig.syncAndWait());
+        QCOMPARE(rig.engine->notes().size(), 2);
+        rig.transport.offline = false;
+        rig.transport.pushScript.push_back(hold());
+        PullResponse p;
+        p.seq = 70;
+        Note remote = *rig.engine->note(n.id);
+        remote.sort = 12;
+        p.notes = {remote};
+        rig.transport.pulls.push_back(p);
+        QVERIFY(rig.syncAndWait());
+        QCOMPARE(rig.transport.snapshots, 1);
+        QCOMPARE(rig.engine->note(n.id)->sort, 12.0);
+        QVERIFY(rig.engine->note(mine.id));
+        rig.open();
+        QVERIFY(rig.syncAndWait());
+        QCOMPARE(rig.transport.snapshots, 1);
     }
 
     void localOnlyVault() {
