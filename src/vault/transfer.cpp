@@ -532,6 +532,7 @@ public:
             p.init.title = n->title;
             p.init.folderId = mapFolder(n->folderId, 0);
             p.init.pinned = n->pinned;
+            p.init.sort = n->sort;
             p.init.createdAt = n->createdAt;
             for (const QString &t : n->tags)
                 if (src->tags().contains(t)) p.tagNames << src->tags()[t].name;

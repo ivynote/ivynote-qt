@@ -7,6 +7,7 @@
 
 #include <QCache>
 #include <QImage>
+#include <QJsonObject>
 #include <QObject>
 #include <QSet>
 #include <QThreadPool>
@@ -45,6 +46,11 @@ public:
 
     void start();   // first sync, live events, refresh /me
     void wake();    // back in the foreground or online again
+    // The account's preferences (/me/prefs), shared with the other clients.
+    // The server replaces the whole object, so a save reads it first and puts
+    // in only `changes`; offline they wait on disk for the next round.
+    void savePrefs(const QJsonObject &changes);
+    void syncPrefs(std::function<void(const QJsonObject &)> done = {});
     void rename(const QString &name);
     // After signing in again: only the same account may take over the vault.
     bool applySignIn(const QString &token, const User &user, QString *error);
@@ -67,10 +73,13 @@ signals:
     void needsSignIn();
     void userChanged();
     void liveChanged(bool connected);
+    void prefsReceived(const QJsonObject &prefs); // the server's, with what waits here on top
 
 private:
     explicit Session(const VaultInfo &info, QObject *parent);
     void refreshMe();
+    void runPrefs();
+    void storePrefsEdits();
     void fetch(const QString &id, bool thumb, std::function<void(bool, QByteArray)> done);
     static QImage decode(const QByteArray &data, int maxSide);
 
@@ -88,5 +97,9 @@ private:
     QHash<QString, QList<std::function<void(bool, QByteArray)>>> m_waiting;
     QThreadPool m_imagePool;
     std::shared_ptr<std::atomic<bool>> m_cancelled = std::make_shared<std::atomic<bool>>(false);
+    QJsonObject m_prefsEdits; // not on the server yet
+    QList<std::function<void(const QJsonObject &)>> m_prefsWaiting;
+    bool m_prefsRunning = false;
+    bool m_prefsAgain = false;
     bool m_closed = false;
 };

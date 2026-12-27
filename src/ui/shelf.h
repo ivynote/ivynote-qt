@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QVariantAnimation>
 #include <QWidget>
+#include <functional>
 
 class Session;
 class SyncEngine;
@@ -75,6 +76,9 @@ public:
     QString selectedNote;
     QSet<QString> multi; // note ids picked with Ctrl/Shift; empty = just the open note
     QString dropKey;
+    // Manual order: the row and edge a dragged note would land at.
+    QString lineKey;
+    bool lineAfter = false;
     int hoverRow = -1;
     // Motion: rows that just appeared fade in; a toggled arrow turns.
     QSet<QString> fresh;
@@ -91,6 +95,8 @@ public:
     ShelfDelegate *delegate() const { return m_delegate; }
     QStringList selectedNotes() const; // multi selection in row order
     void clearMulti();
+    // Manual order: whether these notes may take a place next to a row.
+    std::function<bool(const QStringList &ids, const ShelfRow &row)> mayOrder;
 
 signals:
     void activated(int row, bool viaKeyboard);
@@ -98,6 +104,8 @@ signals:
     void contextMenu(int row, const QPoint &global);
     void headingButton(int which, const QPoint &global);
     void dropped(const QString &mime, const QString &id, int row);
+    void placed(const QStringList &ids, int row, bool after);
+    void stepPressed(int row, int by);
     void deletePressed(int row);
     void renamePressed(int row);
 
@@ -116,6 +124,8 @@ protected:
 
 private:
     ShelfModel *shelfModel() const;
+    int orderRowAt(const QPoint &pos, const QMimeData *mime, bool *after) const;
+    void clearDropMarks();
     int dropRowAt(const QPoint &pos, const QMimeData *mime) const;
     void toggleMulti(const ShelfRow &r);
     void selectRange(int from, int to);
@@ -151,6 +161,12 @@ private:
     void onToggle(int row);
     void onContextMenu(int row, const QPoint &global);
     void onHeadingButton(int which, const QPoint &global);
+    void onPlaced(const QStringList &ids, int row, bool after);
+    void stepRow(int row, int by);
+    int stepOf(const ShelfRow &r, int by) const;
+    QList<const Note *> branchOf(const ShelfRow &r) const; // in manual order
+    void applySort(SortBy by, SortDir dir);  // shows it
+    void chooseSort(SortBy by, SortDir dir); // picked here: also saved to the account
     void onDropped(const QString &mime, const QString &ids, int row);
     void deleteRow(int row);
     void trashNotes(const QStringList &ids, bool trashed);
@@ -170,6 +186,7 @@ private:
     QSet<QString> m_expanded;
     QHash<QString, int> m_limits;
     SortBy m_sort = SortBy::Updated;
+    SortDir m_sortDir = SortDir::Desc;
     QString m_current;
     QTimer m_rebuildTimer;
     QVariantAnimation m_motion;

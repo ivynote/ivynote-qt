@@ -1,11 +1,14 @@
 // Two devices syncing through a real Ivynote server (guide 13, "同步").
 // Set IVY_SERVER_BIN to the server binary; skipped otherwise.
 #include "storage/localstore.h"
+#include "storage/secrets.h"
 #include "sync/api.h"
 #include "sync/engine.h"
 #include "sync/events.h"
 #include "sync/transport.h"
 #include "vault/files.h"
+#include "vault/session.h"
+#include "vault/vaults.h"
 
 #include <QJsonObject>
 #include <QProcess>
@@ -254,6 +257,65 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(seq.size() >= 2, 5000); // may already have come during the sync
         QVERIFY(seq.last().at(0).toLongLong() > b.engine->cursor());
         events.stop();
+    }
+
+    void manualOrderTravels() {
+        Device a(m_url, m_token, "dev-a"), b(m_url, m_token, "dev-b");
+        const Note x = a.engine->createNote({.title = "x"});
+        const Note y = a.engine->createNote({.title = "y"});
+        QVERIFY(a.sync());
+        QVERIFY(b.sync());
+        const qint64 updated = b.engine->note(x.id)->updatedAt;
+        const double place = -double(x.createdAt) + 0.0009765625;
+        QTest::qWait(3);
+        a.engine->updateNote(x.id, {.sort = place});
+        b.engine->updateNote(y.id, {.sort = 7.5}); // meanwhile, elsewhere
+        QVERIFY(a.sync());
+        QVERIFY(b.sync());
+        QVERIFY(a.sync());
+        for (Device *d : {&a, &b}) {
+            QCOMPARE(d->engine->note(x.id)->sort, place);
+            QCOMPARE(d->engine->note(y.id)->sort, 7.5);
+            QCOMPARE(d->engine->note(x.id)->updatedAt, updated); // not an edit
+        }
+        // Both move the same note: the later move wins on both.
+        a.engine->updateNote(x.id, {.sort = 1.0});
+        QTest::qWait(3);
+        b.engine->updateNote(x.id, {.sort = 2.0});
+        QVERIFY(b.sync());
+        QVERIFY(a.sync());
+        QVERIFY(b.sync());
+        QCOMPARE(a.engine->note(x.id)->sort, 2.0);
+        QCOMPARE(b.engine->note(x.id)->sort, 2.0);
+    }
+
+    void preferencesAreMergedNotReplaced() {
+        QTemporaryDir dir;
+        vaults::setDataRoot(dir.path());
+        VaultInfo info;
+        info.name = QStringLiteral("Prefs");
+        info.kind = VaultInfo::Remote;
+        info.server = m_url.toString();
+        QString msg;
+        QVERIFY2(vaults::create(info, &msg), qPrintable(msg));
+        secrets::set(info.tokenKey(), m_token.toUtf8());
+        ApiClient api(m_url);
+        api.setToken(m_token);
+        QVERIFY(call(api, "PUT", "/me/prefs", {{"fontSize", 18}, {"sortBy", "title"}, {"sortDir", "desc"}}).ok);
+
+        Session::OpenError err = Session::OpenError::None;
+        std::unique_ptr<Session> s(Session::open(info, {}, &err, &msg));
+        QVERIFY(s);
+        QSignalSpy got(s.get(), &Session::prefsReceived);
+        s->syncPrefs();
+        QVERIFY(got.wait(5000));
+        QCOMPARE(got.last().at(0).toJsonObject().value("sortBy").toString(), QStringLiteral("title"));
+        // Two quick changes: the last one stays, the web client's own key too.
+        s->savePrefs({{"sortBy", "created"}, {"sortDir", "asc"}});
+        s->savePrefs({{"sortBy", "manual"}, {"sortDir", "asc"}});
+        QTRY_COMPARE_WITH_TIMEOUT(call(api, "GET", "/me/prefs").json.toObject(),
+                                  (QJsonObject{{"fontSize", 18}, {"sortBy", "manual"}, {"sortDir", "asc"}}), 5000);
+        s->close();
     }
 
     void badTokenIsUnauthorized() {

@@ -1,6 +1,7 @@
 #include "core/tree.h"
 
 #include "core/models.h"
+#include "core/order.h"
 
 #include <QCollator>
 #include <QLocale>
@@ -21,21 +22,52 @@ const QCollator &collator() {
 
 } // namespace
 
-QList<const Note *> sortNotes(QList<const Note *> list, SortBy by, bool trash) {
-    std::stable_sort(list.begin(), list.end(), [&](const Note *a, const Note *b) {
+SortDir defaultSortDir(SortBy by) {
+    return by == SortBy::Title || by == SortBy::Manual ? SortDir::Asc : SortDir::Desc;
+}
+
+QList<const Note *> sortNotes(QList<const Note *> list, SortBy by, SortDir dir, bool trash) {
+    const int sign = dir == SortDir::Asc ? 1 : -1;
+    const auto diff = [](qint64 a, qint64 b) { return a < b ? -1 : a > b ? 1 : 0; };
+    std::sort(list.begin(), list.end(), [&](const Note *a, const Note *b) {
         if (!trash && a->pinned != b->pinned) return a->pinned;
-        if (by == SortBy::Title) {
-            // Untitled notes go last.
+        int c = 0;
+        if (by == SortBy::Manual) {
+            // One direction, and none in the trash: it lists by when a note
+            // was thrown away.
+            c = trash ? diff(b->trashedAt, a->trashedAt) : compareManual(*a, *b);
+        } else if (by == SortBy::Title) {
+            // Untitled notes go last in either direction.
             if (a->title.isEmpty() != b->title.isEmpty()) return b->title.isEmpty();
-            const int c = collator().compare(a->title, b->title);
-            if (c != 0) return c < 0;
-            return a->updatedAt > b->updatedAt;
+            c = sign * collator().compare(a->title, b->title);
+            if (!c) c = diff(b->updatedAt, a->updatedAt);
+        } else if (by == SortBy::Created) {
+            c = sign * diff(a->createdAt, b->createdAt);
+        } else {
+            if (trash) c = sign * diff(a->trashedAt, b->trashedAt);
+            if (!c) c = sign * diff(a->updatedAt, b->updatedAt);
         }
-        if (by == SortBy::Created) return a->createdAt > b->createdAt;
-        if (trash && a->trashedAt != b->trashedAt) return a->trashedAt > b->trashedAt;
-        return a->updatedAt > b->updatedAt;
+        // Ties settle the same way on every device.
+        return c ? c < 0 : a->id < b->id;
     });
     return list;
+}
+
+QList<const Note *> branchNotes(const QString &branch, const QList<const Note *> &notes, const QList<const Folder *> &folders) {
+    QSet<QString> ids;
+    if (branch.isEmpty())
+        for (const Folder *f : folders) ids.insert(f->id);
+    QList<const Note *> out;
+    for (const Note *n : notes) {
+        if (n->trashed()) continue;
+        bool in;
+        if (branch == QLatin1String("v:pinned")) in = n->pinned;
+        else if (branch.startsWith(QLatin1String("t:"))) in = n->tags.contains(branch.mid(2));
+        else if (branch.isEmpty()) in = !ids.contains(n->folderId);
+        else in = n->folderId == branch;
+        if (in) out << n;
+    }
+    return out;
 }
 
 QList<const Folder *> sortFolders(QList<const Folder *> list) {
@@ -82,7 +114,7 @@ QList<TreeRow> buildTree(const TreeInput &in) {
     const QHash<QString, int> totals = folderTotals(in.folders, in.notes);
 
     auto noteRows = [&](const QList<const Note *> &list, const QString &parent, int depth, bool trash, const QString &drop) {
-        const auto sorted = sortNotes(list, in.sortBy, trash);
+        const auto sorted = sortNotes(list, in.sortBy, in.sortDir, trash);
         const int shown = in.limits.value(parent, kTreePage);
         for (int i = 0; i < sorted.size() && i < shown; ++i) {
             TreeRow r;
