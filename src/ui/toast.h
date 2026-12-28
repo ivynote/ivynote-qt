@@ -19,5 +19,5 @@ private:
 
     QPointer<QWidget> m_host;
     QList<QPointer<QWidget>> m_toasts;
-    static Toaster *s_instance;
+    static QPointer<Toaster> s_instance; // goes with its window
 };

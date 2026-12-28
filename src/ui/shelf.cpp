@@ -735,9 +735,32 @@ void Shelf::saveState() {
     s.setValue(settingsKey(m_session, "sortDir"), int(m_sortDir));
 }
 
+void Shelf::loadCurrent() {
+    const Note *n = m_engine->note(m_current);
+    if (!n || n->deleted) return;
+    QString branch;
+    QList<const Note *> list;
+    if (n->trashed()) {
+        branch = QStringLiteral("v:trash");
+        for (const Note *o : m_engine->noteList())
+            if (o->trashed()) list << o;
+    } else {
+        // A note whose notebook is gone is listed at the root.
+        const auto folders = m_engine->folderList();
+        if (std::any_of(folders.begin(), folders.end(), [&](const Folder *f) { return f->id == n->folderId; })) branch = n->folderId;
+        list = branchNotes(branch, m_engine->noteList(), folders);
+    }
+    const int shown = m_limits.value(branch, kTreePage);
+    if (list.size() <= shown) return;
+    const int at = int(sortNotes(list, m_sort, m_sortDir, n->trashed()).indexOf(n));
+    if (at >= shown) m_limits[branch] = (at / kTreePage + 1) * kTreePage;
+}
+
 void Shelf::rebuild() {
     QList<ShelfRow> rows;
     if (m_engine) {
+        // Also when a sync or another order moves the note further down.
+        loadCurrent();
         TreeInput in;
         in.folders = m_engine->folderList();
         in.notes = m_engine->noteList();
@@ -821,7 +844,8 @@ void Shelf::setCurrentNote(const QString &noteId) {
                     m_expanded.insert(f->id);
                 }
             }
-            if (changed) rebuild();
+            // It may be past what a long branch has loaded.
+            if (changed || m_model->indexOfNote(noteId) < 0) rebuild();
         }
     }
     const int row = m_model->indexOfNote(noteId);

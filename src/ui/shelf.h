@@ -173,6 +173,7 @@ private:
     void batchMenu(const QStringList &ids, bool trash, const QPoint &global);
     void renameRow(int row);
     void newFolder(const QString &parentId);
+    void loadCurrent(); // enough of a long branch to list the open note
     void updateHeader();
     void saveState();
     void loadState();
