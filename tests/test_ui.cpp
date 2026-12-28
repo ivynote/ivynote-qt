@@ -1401,6 +1401,115 @@ private slots:
         QCOMPARE(root(), QStringLiteral("ca"));
     }
 
+    void searchOpensNoteDeepInLargeFolder() {
+        QTemporaryDir dir;
+        vaults::setDataRoot(dir.path());
+        VaultInfo info;
+        info.name = QStringLiteral("LargeFolderTest");
+        info.kind = VaultInfo::Local;
+        QString msg;
+        QVERIFY(vaults::create(info, &msg));
+        QString folder, target;
+        {
+            Session::OpenError err = Session::OpenError::None;
+            std::unique_ptr<Session> session(Session::open(info, {}, &err, &msg));
+            QVERIFY(session != nullptr);
+            SyncEngine *e = session->engine();
+            folder = e->createFolder(QStringLiteral("Large")).id;
+            for (int i = 0; i < 1200; ++i) {
+                const Note n = e->createNote({.title = QStringLiteral("note%1x").arg(i), .body = QStringLiteral("body%1x").arg(i), .folderId = folder, .createdAt = 1700000000000 - i * 1000});
+                if (i == 1100) target = n.id;
+            }
+        }
+        QSettings().setValue(QStringLiteral("vault/%1/sort").arg(info.id), int(SortBy::Created));
+        vaults::setLastOpened(info.id);
+
+        MainWindow window;
+        window.resize(1100, 700);
+        window.start();
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *shelf = window.findChild<Shelf *>();
+        auto *pane = window.findChild<NotePane *>();
+        auto *view = window.findChild<ShelfView *>();
+        QVERIFY(shelf && pane && view);
+        auto *model = static_cast<ShelfModel *>(view->model());
+
+        emit shelf->searchRequested();
+        auto *palette = window.findChild<CommandPalette *>();
+        QVERIFY(palette);
+        auto *input = palette->findChild<QLineEdit *>();
+        auto *list = palette->findChild<QListWidget *>();
+        QTest::keyClicks(input, QStringLiteral("note1100x"));
+        QTRY_COMPARE(list->count(), 1);
+        QTest::keyClick(input, Qt::Key_Return);
+
+        // The note is on the page, and picked and in view on the shelf.
+        QTRY_COMPARE(pane->noteId(), target);
+        QCOMPARE(pane->editor()->markdown(), QStringLiteral("body1100x"));
+        QVERIFY(pane->isVisible());
+        const int row = model->indexOfKey(folder + u'/' + target);
+        QVERIFY(row >= 0);
+        QCOMPARE(view->currentIndex().row(), row);
+        QVERIFY(view->viewport()->rect().contains(view->visualRect(model->index(row, 0))));
+        window.quitApp();
+    }
+
+    void shelfLoadsLongBranchesUpToTheOpenNote() {
+        QTemporaryDir dir;
+        vaults::setDataRoot(dir.path());
+        VaultInfo info;
+        info.name = QStringLiteral("LongBranchTest");
+        info.kind = VaultInfo::Local;
+        QString msg;
+        QVERIFY(vaults::create(info, &msg));
+        QSettings().setValue(QStringLiteral("vault/%1/sort").arg(info.id), int(SortBy::Created));
+        Session::OpenError err = Session::OpenError::None;
+        std::unique_ptr<Session> session(Session::open(info, {}, &err, &msg));
+        QVERIFY(session != nullptr);
+        SyncEngine *e = session->engine();
+        const QString folder = e->createFolder(QStringLiteral("F")).id;
+        QStringList root, filed;
+        for (int i = 0; i < 350; ++i) {
+            root << e->createNote({.title = "r", .createdAt = 1700000000000 - i * 1000}).id;
+            filed << e->createNote({.title = "f", .folderId = folder, .createdAt = 1700000000000 - i * 1000}).id;
+        }
+        Shelf shelf;
+        shelf.resize(260, 500);
+        shelf.setSession(session.get());
+        auto *view = shelf.findChild<ShelfView *>();
+        auto *model = static_cast<ShelfModel *>(view->model());
+        auto left = [&](const QString &branch) {
+            const int at = model->indexOfKey(branch + QStringLiteral("/more"));
+            return at < 0 ? 0 : model->row(at).count;
+        };
+        auto current = [&] { return view->currentIndex().isValid() ? model->row(view->currentIndex().row()).id : QString(); };
+
+        // Only the pages it takes, and only in the note's own branch.
+        shelf.setCurrentNote(filed[150]);
+        QCOMPARE(current(), filed[150]);
+        QCOMPARE(left(folder), 150);
+        QCOMPARE(left(QString()), 250);
+        shelf.setCurrentNote(root[100]);
+        QCOMPARE(current(), root[100]);
+        QCOMPARE(left(QString()), 150);
+        // Going back up keeps what is loaded.
+        shelf.setCurrentNote(root[0]);
+        QCOMPARE(left(QString()), 150);
+
+        // In the trash as well.
+        NotePatch bin;
+        bin.trashed = true;
+        for (const QString &id : std::as_const(filed)) e->updateNote(id, bin);
+        shelf.rebuild();
+        QString last;
+        for (const Note *n : sortNotes(e->noteList(), SortBy::Created, SortDir::Desc))
+            if (n->trashed()) last = n->id;
+        shelf.setCurrentNote(last);
+        QCOMPARE(current(), last);
+        QCOMPARE(left(QStringLiteral("v:trash")), 0);
+    }
+
     void longTitleShowsItsStart() {
         QTemporaryDir dir;
         vaults::setDataRoot(dir.path());

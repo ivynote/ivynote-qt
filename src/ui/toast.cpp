@@ -11,7 +11,7 @@
 #include <QPushButton>
 #include <QTimer>
 
-Toaster *Toaster::s_instance = nullptr;
+QPointer<Toaster> Toaster::s_instance;
 
 namespace {
 
