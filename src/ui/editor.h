@@ -133,6 +133,7 @@ private:
     void updateLineHeightCache();
     void applyLineHeight();
     void applyFrameMargins();
+    void finishLayout();
     // The rendered image under `pos` (viewport coordinates) and its rectangle.
     QString imageAt(const QPoint &pos, QRect *rect = nullptr) const;
     bool viewportEvent(QEvent *e) override;
@@ -173,6 +174,8 @@ private:
     int m_slashAutoStart = -1;
     bool m_loading = false;
     bool m_relayout = false;
+    QList<int> m_toRelayout;    // lines of the change being made
+    bool m_editPending = false; // the change being made is the user's
     bool m_undoing = false;
     int m_seenRevision = -1;
     QVariantAnimation m_reveal;

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include <QAbstractItemView>
 #include <QAbstractTextDocumentLayout>
@@ -307,20 +308,27 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
             m_revealShot = QPixmap();
         }
     });
+    // Only noted here and acted on once the document has settled: an edit made
+    // from within contentsChange makes Qt lay the document out a second time
+    // with a range that no longer means anything (see finishLayout).
     connect(document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
         if (m_relayout) return;
-        // The highlighter has run; lay out the lines whose kind changed.
         if (!m_undoing && document()->isUndoRedoEnabled()) {
-            QList<int> blocks = m_hl->takeChanged();
             const int maxPos = std::max(0, document()->characterCount() - 1);
             const int a = document()->findBlock(std::clamp(pos, 0, maxPos)).blockNumber();
             const int b = document()->findBlock(std::clamp(pos + added, 0, maxPos)).blockNumber();
-            for (int i = std::max(0, a); i <= b; ++i) blocks << i;
-            relayout(blocks, true);
-        } else if (!document()->isUndoRedoEnabled()) {
-            m_hl->takeChanged();
+            for (int i = std::max(0, a); i <= b; ++i) m_toRelayout << i;
         }
-        if (m_loading || (removed == 0 && added == 0)) return;
+        m_editPending = !m_loading && (removed != 0 || added != 0);
+    });
+    connect(document(), &QTextDocument::contentsChanged, this, [this] {
+        if (m_relayout) return;
+        // The highlighter has run; lay out the lines whose kind changed.
+        QList<int> blocks = std::exchange(m_toRelayout, {});
+        if (!m_undoing && document()->isUndoRedoEnabled()) relayout(blocks << m_hl->takeChanged(), true);
+        else if (!document()->isUndoRedoEnabled()) m_hl->takeChanged();
+        if (!m_loading) finishLayout();
+        if (!std::exchange(m_editPending, false)) return;
         // The redo history is gone with this edit: the title's room can be
         // written again without losing anything (see restoreTopInset).
         if (m_insetStale && !m_undoing) {
@@ -380,7 +388,30 @@ void MarkdownEditor::setMarkdown(const QString &text) {
     setTextCursor(c);
     m_userPlacedCursor = false;
     m_lastLine = -1;
+    finishLayout();
     updateActive();
+}
+
+void MarkdownEditor::finishLayout() {
+    // Qt lays a long text out in steps, on a timer, and starts over when the
+    // scroll bar comes in. A change made meanwhile, even to the colors of one
+    // line, makes it skip lines it has not reached yet and take them for done:
+    // they keep no height, and what is painted over them (tables, images)
+    // lands in one heap. Asking for the size completes the layout, at no cost
+    // when it is complete already; lines without any layout then were skipped.
+    const bool relayouting = std::exchange(m_relayout, true);
+    for (int round = 0; round < 3; ++round) {
+        document()->documentLayout()->documentSize();
+        int from = -1, to = -1;
+        for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
+            if (!b.isVisible() || b.layout()->lineCount() > 0) continue;
+            if (from < 0) from = b.position();
+            to = b.position() + b.length();
+        }
+        if (from < 0) break;
+        document()->markContentsDirty(from, to - from);
+    }
+    m_relayout = relayouting;
 }
 
 void MarkdownEditor::updateLineHeightCache() {
@@ -486,6 +517,7 @@ void MarkdownEditor::undo() {
     m_undoing = false;
     m_loading = false;
     m_hl->takeChanged();
+    finishLayout();
     if (toPlainText() != before) emit edited();
 }
 
@@ -516,6 +548,7 @@ void MarkdownEditor::redo() {
     m_undoing = false;
     m_loading = false;
     m_hl->takeChanged();
+    finishLayout();
     if (toPlainText() != before) emit edited();
 }
 
@@ -635,6 +668,7 @@ void MarkdownEditor::setTypography(int px, qreal lineHeight, qreal letterSpacing
     updateLineHeightCache();
     m_hl->setTypography(m_px, m_letterSpacing, m_bodyLhPct / 100.0, m_codeLhPct / 100.0);
     applyLineHeight();
+    finishLayout();
     m_loading = loading;
     viewport()->update();
 }

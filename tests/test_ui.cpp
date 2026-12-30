@@ -1602,6 +1602,67 @@ private slots:
         QVERIFY(view->viewport()->rect().contains(view->visualRect(view->currentIndex())));
     }
 
+    void largePasteLaysOutEveryLine_data() {
+        QTest::addColumn<int>("before"); // sections in the note already
+        QTest::addColumn<int>("after");  // of them, below the cursor
+        QTest::addColumn<bool>("settled"); // Qt has finished laying the note out
+        for (const int n : {0, 1, 3, 60})
+            for (const int below : n < 3 ? QList<int>{0} : QList<int>{0, n / 2})
+                for (const bool settled : {false, true})
+                    QTest::addRow("%d sections, %d below, %s", n, below, settled ? "settled" : "just opened") << n << below << settled;
+    }
+
+    void largePasteLaysOutEveryLine() {
+        QFETCH(int, before);
+        QFETCH(int, after);
+        QFETCH(bool, settled);
+        auto sections = [](int n) {
+            QString s;
+            for (int i = 0; i < n; ++i) {
+                s += QStringLiteral("## Section %1\n\nSome text before the table.\n\n| Name | What it says | Then |\n| --- | --- | --- |\n").arg(i);
+                for (int r = 0; r < 8; ++r)
+                    s += QStringLiteral("| **row %1.%2** | a longer cell that has to wrap in its column to fit the page at all | %2 |\n").arg(i).arg(r);
+                s += QStringLiteral("\n- one\n- two\n\n");
+            }
+            return s;
+        };
+        MarkdownEditor e;
+        e.resize(800, 600);
+        e.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&e));
+        e.setFocus();
+        e.setMarkdown(sections(before));
+        if (settled) QTest::qWait(300);
+        QTextCursor c = e.textCursor();
+        c.setPosition(int(sections(before - after).size()));
+        e.setTextCursor(c);
+        QApplication::clipboard()->setText(sections(60));
+        e.paste();
+        QTest::qWait(500);
+
+        // Every line has its room: tables are painted over their source lines
+        // and would land on top of each other.
+        auto collapsed = [&] {
+            QAbstractTextDocumentLayout *layout = e.document()->documentLayout();
+            QStringList lines;
+            qreal last = -1;
+            for (QTextBlock b = e.document()->begin(); b.isValid(); b = b.next()) {
+                const QRectF r = layout->blockBoundingRect(b);
+                if (r.height() <= 0 || r.top() <= last) lines << QString::number(b.blockNumber());
+                last = r.top();
+            }
+            return lines.join(u' ');
+        };
+        QCOMPARE(collapsed(), QString());
+        e.undo();
+        QTest::qWait(50);
+        QCOMPARE(e.markdown(), sections(before));
+        QCOMPARE(collapsed(), QString());
+        e.redo();
+        QTest::qWait(50);
+        QCOMPARE(collapsed(), QString());
+    }
+
     void longTitleShowsItsStart() {
         QTemporaryDir dir;
         vaults::setDataRoot(dir.path());
