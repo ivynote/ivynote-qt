@@ -127,6 +127,7 @@ QList<TreeRow> buildTree(const TreeInput &in) {
             r.trash = trash;
             r.dropFolder = drop;
             r.note = sorted[i];
+            r.late = i >= kTreePage;
             rows << r;
         }
         if (sorted.size() > shown) {
@@ -242,4 +243,22 @@ QList<TreeRow> buildTree(const TreeInput &in) {
     }
     group(QStringLiteral("v:trash"), QStringLiteral("回收站"), QStringLiteral("trash"), trashed, in.tags.isEmpty(), true);
     return rows;
+}
+
+QString anchorRow(const QStringList &before, const QStringList &after, const QStringList &visible) {
+    const QSet<QString> old(before.begin(), before.end());
+    // Places among the rows on both sides: added and removed ones do not count.
+    QHash<QString, int> place, shift;
+    for (const QString &k : after)
+        if (old.contains(k)) place.insert(k, int(place.size()));
+    int at = 0;
+    for (const QString &k : before)
+        if (const auto it = place.constFind(k); it != place.cend()) shift.insert(k, *it - at++);
+    QHash<int, int> votes;
+    int most = 0;
+    for (const QString &k : visible)
+        if (const auto it = shift.constFind(k); it != shift.cend()) most = std::max(most, ++votes[*it]);
+    for (const QString &k : visible)
+        if (const auto it = shift.constFind(k); it != shift.cend() && votes.value(*it) == most) return k;
+    return {};
 }

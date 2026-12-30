@@ -32,6 +32,7 @@ struct ShelfRow {
     bool open = false;
     bool gap = false;
     bool trash = false;
+    bool late = false;
     bool pinned = false;
     bool pending = false;
     bool untitled = false;
@@ -108,6 +109,7 @@ signals:
     void stepPressed(int row, int by);
     void deletePressed(int row);
     void renamePressed(int row);
+    void endPressed(); // before the focus goes to the last row
 
 protected:
     void mousePressEvent(QMouseEvent *e) override;
@@ -144,8 +146,11 @@ public:
 
     void setSession(Session *session);
     void setCurrentNote(const QString &noteId); // selects and reveals it
-    void rebuild();
+    void rebuild(bool hold = true); // hold: what is on screen stays where it is
     void focusTree();
+
+protected:
+    void showEvent(QShowEvent *e) override;
 
 signals:
     void openNote(const QString &id);
@@ -174,6 +179,9 @@ private:
     void renameRow(int row);
     void newFolder(const QString &parentId);
     void loadCurrent(); // enough of a long branch to list the open note
+    void loadAhead();   // the next notes of branches whose end is near
+    void loadAll();
+    void restoreScroll();
     void updateHeader();
     void saveState();
     void loadState();
@@ -190,5 +198,10 @@ private:
     SortDir m_sortDir = SortDir::Desc;
     QString m_current;
     QTimer m_rebuildTimer;
+    QTimer m_loadTimer;
+    // The place the reader left: where to scroll until the shelf is first
+    // shown, and the note that was open there, which need not be scrolled to.
+    int m_restoreScroll = -1;
+    QString m_restoreNote;
     QVariantAnimation m_motion;
 };
