@@ -16,6 +16,8 @@
 #include <QDrag>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
@@ -34,6 +36,7 @@ const char *kNoteMime = "application/x-ivynote-note";
 const char *kFolderMime = "application/x-ivynote-folder";
 constexpr int kRowH = 30;
 constexpr int kGap = 10;
+constexpr int kLoadAhead = 900; // px below the view within which a long branch loads on
 // As the account stores them; in the order of SortBy.
 const QStringList kSortNames{QStringLiteral("updated"), QStringLiteral("created"), QStringLiteral("title"), QStringLiteral("manual")};
 
@@ -438,6 +441,7 @@ void ShelfView::keyPressEvent(QKeyEvent *e) {
         viewport()->update();
         return;
     }
+    if (e->key() == Qt::Key_End) emit endPressed();
     const QModelIndex idx = currentIndex();
     if (!idx.isValid()) return QListView::keyPressEvent(e);
     const ShelfRow &r = shelfModel()->row(idx.row());
@@ -645,7 +649,14 @@ Shelf::Shelf(QWidget *parent) : QWidget(parent), m_model(new ShelfModel(this)), 
 
     m_rebuildTimer.setSingleShot(true);
     m_rebuildTimer.setInterval(0);
-    connect(&m_rebuildTimer, &QTimer::timeout, this, &Shelf::rebuild);
+    connect(&m_rebuildTimer, &QTimer::timeout, this, [this] { rebuild(); });
+    // Long branches load as the reader nears their end.
+    m_loadTimer.setSingleShot(true);
+    m_loadTimer.setInterval(0);
+    connect(&m_loadTimer, &QTimer::timeout, this, &Shelf::loadAhead);
+    connect(m_view->verticalScrollBar(), &QScrollBar::valueChanged, &m_loadTimer, qOverload<>(&QTimer::start));
+    connect(m_view->verticalScrollBar(), &QScrollBar::rangeChanged, &m_loadTimer, qOverload<>(&QTimer::start));
+    connect(m_view, &ShelfView::endPressed, this, &Shelf::loadAll);
     m_motion.setStartValue(0.0);
     m_motion.setEndValue(1.0);
     m_motion.setDuration(200);
@@ -689,6 +700,8 @@ void Shelf::setSession(Session *session) {
     m_session = session;
     m_engine = session ? session->engine() : nullptr;
     m_current.clear();
+    m_restoreScroll = -1;
+    m_restoreNote.clear();
     m_view->delegate()->selectedNote.clear();
     m_view->delegate()->multi.clear();
     if (session) {
@@ -705,7 +718,8 @@ void Shelf::setSession(Session *session) {
         });
     }
     updateHeader();
-    rebuild();
+    rebuild(false);
+    restoreScroll();
 }
 
 void Shelf::updateHeader() {
@@ -724,7 +738,14 @@ void Shelf::loadState() {
     for (const QString &k : list) m_expanded.insert(k);
     m_sort = SortBy(std::clamp(s.value(settingsKey(m_session, "sort"), 0).toInt(), 0, int(kSortNames.size()) - 1));
     m_sortDir = SortDir(std::clamp(s.value(settingsKey(m_session, "sortDir"), int(defaultSortDir(m_sort))).toInt(), 0, 1));
+    // How far the tree was loaded and scrolled.
+    const QJsonObject place = QJsonDocument::fromJson(s.value(settingsKey(m_session, "place")).toByteArray()).object();
     m_limits.clear();
+    const QJsonObject limits = place.value(QLatin1String("limits")).toObject();
+    for (auto it = limits.begin(); it != limits.end(); ++it)
+        if (it.value().toInt() > kTreePage) m_limits.insert(it.key(), it.value().toInt());
+    m_restoreScroll = std::max(0, place.value(QLatin1String("scroll")).toInt());
+    m_restoreNote = place.value(QLatin1String("note")).toString();
 }
 
 void Shelf::saveState() {
@@ -733,6 +754,11 @@ void Shelf::saveState() {
     s.setValue(settingsKey(m_session, "expanded"), QStringList(m_expanded.begin(), m_expanded.end()));
     s.setValue(settingsKey(m_session, "sort"), int(m_sort));
     s.setValue(settingsKey(m_session, "sortDir"), int(m_sortDir));
+    QJsonObject limits;
+    for (auto it = m_limits.cbegin(); it != m_limits.cend(); ++it) limits.insert(it.key(), it.value());
+    const int scroll = m_restoreScroll >= 0 ? m_restoreScroll : m_view->verticalScrollBar()->value();
+    const QJsonObject place{{"limits", limits}, {"scroll", scroll}, {"note", m_current}};
+    s.setValue(settingsKey(m_session, "place"), QJsonDocument(place).toJson(QJsonDocument::Compact));
 }
 
 void Shelf::loadCurrent() {
@@ -756,7 +782,48 @@ void Shelf::loadCurrent() {
     if (at >= shown) m_limits[branch] = (at / kTreePage + 1) * kTreePage;
 }
 
-void Shelf::rebuild() {
+void Shelf::loadAhead() {
+    if (!m_engine || !isVisible()) return;
+    bool more = false;
+    for (int i = 0; i < m_model->rows().size(); ++i) {
+        const ShelfRow &r = m_model->row(i);
+        if (r.kind != TreeRow::More) continue;
+        // Ahead of the reader only: what is above loads when they get there.
+        const QRect at = m_view->visualRect(m_model->index(i, 0));
+        if (at.bottom() < 0 || at.top() > m_view->viewport()->height() + kLoadAhead) continue;
+        m_limits[r.parent] = m_limits.value(r.parent, kTreePage) + kTreePage;
+        more = true;
+    }
+    if (!more) return;
+    rebuild();
+    m_loadTimer.start(); // the end may still be in reach
+}
+
+void Shelf::loadAll() {
+    bool more = false;
+    for (const ShelfRow &r : m_model->rows()) {
+        if (r.kind != TreeRow::More) continue;
+        m_limits[r.parent] = m_limits.value(r.parent, kTreePage) + r.count;
+        more = true;
+    }
+    if (more) rebuild();
+}
+
+void Shelf::restoreScroll() {
+    if (m_restoreScroll < 0) return;
+    m_view->doItemsLayout(); // the range has to be known first
+    m_view->verticalScrollBar()->setValue(m_restoreScroll);
+    // Before the shelf is shown its height is not final.
+    if (isVisible()) m_restoreScroll = -1;
+}
+
+void Shelf::showEvent(QShowEvent *e) {
+    QWidget::showEvent(e);
+    restoreScroll();
+    m_loadTimer.start();
+}
+
+void Shelf::rebuild(bool hold) {
     QList<ShelfRow> rows;
     if (m_engine) {
         // Also when a sync or another order moves the note further down.
@@ -782,6 +849,7 @@ void Shelf::rebuild() {
             r.open = t.open;
             r.gap = t.gap;
             r.trash = t.trash;
+            r.late = t.late;
             r.dropFolder = t.dropFolder;
             if (t.note) {
                 r.id = t.note->id;
@@ -804,7 +872,7 @@ void Shelf::rebuild() {
     QSet<QString> fresh;
     QSet<QString> notes;
     for (const ShelfRow &r : std::as_const(rows)) {
-        if (!before.isEmpty() && !before.contains(r.key)) fresh.insert(r.key);
+        if (!before.isEmpty() && !r.late && !before.contains(r.key)) fresh.insert(r.key);
         if (r.kind == TreeRow::NoteRow) notes.insert(r.id);
     }
     // A picked note that is no longer showing is no longer picked.
@@ -815,9 +883,41 @@ void Shelf::rebuild() {
         m_motion.stop();
         m_motion.start();
     }
-    const int scroll = m_view->verticalScrollBar()->value();
+    // A sync or an edit may reorder notes above the reader: the rows on screen
+    // stay put. At the very top new notes should be seen coming in.
+    QScrollBar *bar = m_view->verticalScrollBar();
+    const int scroll = bar->value();
+    const auto keysOf = [](const QList<ShelfRow> &list) {
+        QStringList keys;
+        for (const ShelfRow &r : list) keys << r.key;
+        return keys;
+    };
+    const QStringList was = keysOf(m_model->rows()), now = keysOf(rows);
+    QString kept;
+    int keptTop = 0;
+    if (hold && scroll > 0 && was != now) {
+        QStringList visible;
+        const int first = m_view->indexAt(QPoint(1, 0)).row();
+        for (int i = std::max(0, first); i < was.size(); ++i) {
+            if (m_view->visualRect(m_model->index(i, 0)).top() >= m_view->viewport()->height()) break;
+            visible << was[i];
+        }
+        kept = anchorRow(was, now, visible);
+        if (!kept.isEmpty()) keptTop = m_view->visualRect(m_model->index(int(was.indexOf(kept)), 0)).top();
+    }
+    const QModelIndex focus = m_view->currentIndex();
+    const QString focusKey = focus.isValid() ? was.value(focus.row()) : QString();
     m_model->setRows(rows);
-    m_view->verticalScrollBar()->setValue(scroll);
+    if (was != now) m_view->doItemsLayout(); // the new range, before scrolling in it
+    bar->setValue(scroll);
+    if (!kept.isEmpty()) bar->setValue(scroll + m_view->visualRect(m_model->index(int(now.indexOf(kept)), 0)).top() - keptTop);
+    // The keyboard stays on the row it was on.
+    const int back = focusKey.isEmpty() ? -1 : int(now.indexOf(focusKey));
+    if (back >= 0) {
+        const QSignalBlocker block(m_view->selectionModel());
+        m_view->setCurrentIndex(m_model->index(back, 0));
+        return;
+    }
     const int cur = m_model->indexOfNote(m_current);
     // The open note may be picked on another branch it shows on, as pinned.
     const QModelIndex at = m_view->currentIndex();
@@ -831,7 +931,11 @@ void Shelf::rebuild() {
 void Shelf::setCurrentNote(const QString &noteId) {
     m_current = noteId;
     m_view->delegate()->selectedNote = noteId;
-    if (m_engine && !noteId.isEmpty()) {
+    // Coming back to a vault returns to the place that was left, also if the
+    // open note was folded away or out of view there.
+    const bool back = !noteId.isEmpty() && noteId == m_restoreNote;
+    m_restoreNote.clear();
+    if (m_engine && !noteId.isEmpty() && !back) {
         // Open the path down to the note.
         if (const Note *n = m_engine->note(noteId)) {
             bool changed = false;
@@ -852,7 +956,10 @@ void Shelf::setCurrentNote(const QString &noteId) {
     if (row >= 0) {
         const QSignalBlocker block(m_view->selectionModel());
         m_view->setCurrentIndex(m_model->index(row, 0));
-        m_view->scrollTo(m_model->index(row, 0));
+        if (!back) {
+            m_view->scrollTo(m_model->index(row, 0));
+            m_restoreScroll = -1;
+        }
     }
     m_view->viewport()->update();
 }
@@ -1136,7 +1243,7 @@ void Shelf::applySort(SortBy by, SortDir dir) {
     m_sort = by;
     m_sortDir = dir;
     saveState();
-    rebuild();
+    rebuild(false);
 }
 
 void Shelf::chooseSort(SortBy by, SortDir dir) {
@@ -1174,7 +1281,7 @@ void Shelf::stepRow(int row, int by) {
 void Shelf::onPlaced(const QStringList &ids, int row, bool after) {
     if (!m_engine) return;
     const ShelfRow r = m_model->row(row);
-    // The whole branch, rows behind "show more" included.
+    // The whole branch, rows not loaded yet included.
     const QList<const Note *> list = branchOf(r);
     int index = 0;
     while (index < list.size() && list[index]->id != r.id) index++;

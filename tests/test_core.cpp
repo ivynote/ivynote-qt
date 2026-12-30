@@ -235,6 +235,46 @@ private slots:
         QCOMPARE(rows[2].count, 1); // counts include sub-notebooks
     }
 
+    void treePages() {
+        QList<Note> notes(kTreePage + 3);
+        TreeInput in;
+        for (int i = 0; i < notes.size(); ++i) {
+            notes[i].id = QStringLiteral("n%1").arg(i, 7, 10, QLatin1Char('0'));
+            in.notes << &notes[i];
+        }
+        auto of = [](const QList<TreeRow> &rows, TreeRow::Kind kind) {
+            QList<TreeRow> out;
+            for (const TreeRow &r : rows)
+                if (r.kind == kind) out << r;
+            return out;
+        };
+        const auto first = buildTree(in);
+        QCOMPARE(of(first, TreeRow::NoteRow).size(), kTreePage);
+        QCOMPARE(of(first, TreeRow::More).size(), 1);
+        QCOMPARE(of(first, TreeRow::More)[0].count, 3);
+        in.limits[QString()] = kTreePage * 2;
+        const auto all = buildTree(in);
+        QVERIFY(of(all, TreeRow::More).isEmpty());
+        const auto shown = of(all, TreeRow::NoteRow);
+        QCOMPARE(shown.size(), notes.size());
+        for (int i = 0; i < shown.size(); ++i) QCOMPARE(shown[i].late, i >= kTreePage);
+    }
+
+    // The same cases as the web client's tree.test.ts.
+    void anchorKeepsStill() {
+        auto l = [](const char *s) { return QString::fromLatin1(s).split(QString(), Qt::SkipEmptyParts); };
+        const QStringList list = l("abcdefgh"), view = l("def");
+        // The first visible note was edited and went to the top.
+        QCOMPARE(anchorRow(list, l("dabcefgh"), view), QStringLiteral("e"));
+        // One from further down did, or new ones arrived.
+        QCOMPARE(anchorRow(list, l("habcdefg"), view), QStringLiteral("d"));
+        QCOMPARE(anchorRow(list, l("xyabcdefgh"), view), QStringLiteral("d"));
+        // Visible notes were removed.
+        QCOMPARE(anchorRow(list, l("abcdfgh"), view), QStringLiteral("d"));
+        QCOMPARE(anchorRow(list, l("abcefgh"), view), QStringLiteral("e"));
+        QCOMPARE(anchorRow(list, l("x"), view), QString());
+    }
+
     // The same cases as the web client's order.test.ts: both must agree.
     void manualOrder() {
         constexpr qint64 T = 1793503505537;

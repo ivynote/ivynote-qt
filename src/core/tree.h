@@ -6,6 +6,7 @@
 #include <QList>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 
 struct Note;
 struct Folder;
@@ -30,6 +31,7 @@ struct TreeRow {
     bool open = false;
     bool gap = false;
     bool trash = false;       // a note row inside the trash
+    bool late = false;        // past the first page: loaded while scrolling, shown without a fade
     QString dropFolder;       // notebook a drop files into; "\x01" = not a target
     const Folder *folder = nullptr;
     const Tag *tag = nullptr;
@@ -37,7 +39,7 @@ struct TreeRow {
 };
 
 inline const QString kNoDrop = QStringLiteral("\x01");
-constexpr int kTreePage = 100;
+constexpr int kTreePage = 100; // notes loaded per branch at a time; a More row stands for the rest
 
 struct TreeInput {
     QList<const Folder *> folders;
@@ -55,3 +57,7 @@ QList<const Note *> branchNotes(const QString &branch, const QList<const Note *>
 QList<const Folder *> sortFolders(QList<const Folder *> list);
 QHash<QString, int> folderTotals(const QList<const Folder *> &folders, const QList<const Note *> &notes);
 QList<TreeRow> buildTree(const TreeInput &in);
+// The row to keep still while the tree changes around it: the first visible
+// one that moved only as far as most of its neighbours did, so not a note that
+// was just edited and jumped to the top. Empty when none is left.
+QString anchorRow(const QStringList &before, const QStringList &after, const QStringList &visible);

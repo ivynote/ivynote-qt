@@ -1510,6 +1510,98 @@ private slots:
         QCOMPARE(left(QStringLiteral("v:trash")), 0);
     }
 
+    void shelfLoadsWhileScrollingAndKeepsThePlace() {
+        QTemporaryDir dir;
+        vaults::setDataRoot(dir.path());
+        VaultInfo info;
+        info.name = QStringLiteral("LazyTest");
+        info.kind = VaultInfo::Local;
+        QString msg;
+        QVERIFY(vaults::create(info, &msg));
+        Session::OpenError err = Session::OpenError::None;
+        std::unique_ptr<Session> session(Session::open(info, {}, &err, &msg));
+        QVERIFY(session != nullptr);
+        SyncEngine *e = session->engine();
+        const QString folder = e->createFolder(QStringLiteral("F")).id;
+        for (int i = 0; i < 450; ++i) e->createNote({.title = QString::number(i), .createdAt = 1700000000000 - i * 1000});
+        const Note inside = e->createNote({.title = "in", .folderId = folder, .createdAt = 1700000000000});
+
+        auto shelf = std::make_unique<Shelf>();
+        ShelfView *view = nullptr;
+        ShelfModel *model = nullptr;
+        auto open = [&] {
+            shelf->resize(260, 500);
+            shelf->setSession(session.get());
+            view = shelf->findChild<ShelfView *>();
+            model = static_cast<ShelfModel *>(view->model());
+        };
+        auto show = [&] {
+            shelf->show();
+            return QTest::qWaitForWindowExposed(shelf.get());
+        };
+        auto left = [&] {
+            const int at = model->indexOfKey(QStringLiteral("/more"));
+            return at < 0 ? 0 : model->row(at).count;
+        };
+        auto topOf = [&](const QString &key) { return view->visualRect(model->index(model->indexOfKey(key), 0)).top(); };
+        auto topKey = [&] { return model->row(view->indexAt(QPoint(1, 0)).row()).key; };
+        auto focus = [&] { return view->currentIndex().isValid() ? model->row(view->currentIndex().row()).key : QString(); };
+        open();
+        QVERIFY(show());
+        QTest::qWait(30);
+        QScrollBar *bar = view->verticalScrollBar();
+        QCOMPARE(left(), 350); // far from the end nothing more loads
+
+        // Near the end the next page comes in, under a view that stays put and
+        // without taking the keyboard off its row.
+        view->setCurrentIndex(model->index(model->indexOfKey(folder), 0));
+        bar->setValue(bar->maximum() - 600);
+        const QString top = topKey();
+        const int y = topOf(top);
+        QTRY_COMPARE(left(), 250);
+        QTest::qWait(30);
+        QCOMPARE(left(), 250);
+        QCOMPARE(topKey(), top);
+        QCOMPARE(topOf(top), y);
+        QCOMPARE(focus(), folder);
+        QVERIFY(view->delegate()->fresh.isEmpty());
+
+        // An edit moves the first visible note to the top; the rest stays.
+        const int row = view->indexAt(QPoint(1, 0)).row();
+        const QString next = model->row(row + 1).key;
+        const int nextY = topOf(next);
+        NotePatch edit;
+        edit.body = QStringLiteral("edited");
+        e->updateNote(model->row(row).id, edit);
+        shelf->rebuild();
+        QCOMPARE(topOf(next), nextY);
+
+        // The place survives closing the vault, with a shelf made anew, and the
+        // open note is not scrolled to.
+        shelf->setCurrentNote(inside.id);
+        bar->setValue(1500);
+        const QString place = topKey();
+        shelf->setSession(nullptr);
+        shelf = std::make_unique<Shelf>();
+        open();
+        shelf->setCurrentNote(inside.id);
+        QVERIFY(show());
+        QTest::qWait(30);
+        bar = view->verticalScrollBar();
+        QCOMPARE(bar->value(), 1500);
+        QCOMPARE(topKey(), place);
+        QCOMPARE(left(), 250);
+        // Opened again it is.
+        shelf->setCurrentNote(inside.id);
+        QVERIFY(topOf(folder + u'/' + inside.id) >= 0);
+
+        // End goes to the very end.
+        QTest::keyClick(view, Qt::Key_End);
+        QCOMPARE(left(), 0);
+        QCOMPARE(view->currentIndex().row(), model->rowCount() - 1);
+        QVERIFY(view->viewport()->rect().contains(view->visualRect(view->currentIndex())));
+    }
+
     void longTitleShowsItsStart() {
         QTemporaryDir dir;
         vaults::setDataRoot(dir.path());
